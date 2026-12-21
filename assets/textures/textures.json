@@ -1,0 +1,119 @@
+{
+ "note": "MakeHuman CC0 textures. avg = mean linear RGB of torso skin (used to tint to the chosen tone); mean = mean linear luminance of opaque texels (used to tint hair).",
+ "skins": {
+  "young-light-m": {
+   "file": "assets/textures/skin-young-light-m.webp",
+   "avg": [
+    0.74825,
+    0.41741,
+    0.26228
+   ]
+  },
+  "young-light-f": {
+   "file": "assets/textures/skin-young-light-f.webp",
+   "avg": [
+    0.63502,
+    0.37629,
+    0.2446
+   ]
+  },
+  "young-dark-m": {
+   "file": "assets/textures/skin-young-dark-m.webp",
+   "avg": [
+    0.0853,
+    0.0342,
+    0.01737
+   ]
+  },
+  "young-dark-f": {
+   "file": "assets/textures/skin-young-dark-f.webp",
+   "avg": [
+    0.12556,
+    0.04266,
+    0.02182
+   ]
+  },
+  "middleage-light-m": {
+   "file": "assets/textures/skin-middleage-light-m.webp",
+   "avg": [
+    0.63456,
+    0.39452,
+    0.2597
+   ]
+  },
+  "middleage-light-f": {
+   "file": "assets/textures/skin-middleage-light-f.webp",
+   "avg": [
+    0.62705,
+    0.38646,
+    0.25577
+   ]
+  },
+  "middleage-dark-m": {
+   "file": "assets/textures/skin-middleage-dark-m.webp",
+   "avg": [
+    0.11361,
+    0.04355,
+    0.02059
+   ]
+  },
+  "middleage-dark-f": {
+   "file": "assets/textures/skin-middleage-dark-f.webp",
+   "avg": [
+    0.13021,
+    0.0432,
+    0.02173
+   ]
+  },
+  "old-light-m": {
+   "file": "assets/textures/skin-old-light-m.webp",
+   "avg": [
+    0.75222,
+    0.46787,
+    0.28809
+   ]
+  },
+  "old-light-f": {
+   "file": "assets/textures/skin-old-light-f.webp",
+   "avg": [
+    0.65733,
+    0.43938,
+    0.32217
+   ]
+  },
+  "old-dark-m": {
+   "file": "assets/textures/skin-old-dark-m.webp",
+   "avg": [
+    0.13211,
+    0.04329,
+    0.01678
+   ]
+  },
+  "old-dark-f": {
+   "file": "assets/textures/skin-old-dark-f.webp",
+   "avg": [
+    0.12206,
+    0.02659,
+    0.00993
+   ]
+  }
+ },
+ "hair": {
+  "short02": {
+   "file": "assets/textures/hair-short.webp",
+   "mean": 0.34198
+  },
+  "brows": {
+   "file": "assets/textures/eyebrows.webp",
+   "mean": 0.33513
+  },
+  "lashes": {
+   "file": "assets/textures/eyelashes.webp",
+   "mean": 0.35
+  },
+  "ponytail01": {
+   "file": "assets/textures/hair-ponytail.webp",
+   "mean": 0.33961
+  }
+ }
+}

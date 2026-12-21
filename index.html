@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fat.io</title>
+<meta name="description" content="fat.io: a realistic 3D human body that you can rotate with the mouse. A slider changes the weight from 20 to 1000 kg and the body gains or loses fat by anatomical region; age, height and sex are adjustable too. Shows BMI, classification, estimated body fat, waist measured on the model and a measurement history.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#ffffff,#0f1112);--ink:light-dark(#121212,#eef0f0);--mute:light-dark(#5b5f63,#a2a8ad);
+  --line:light-dark(#e3e5e7,#2a2e31);--panel:light-dark(#f4f5f6,#181b1d);
+  --stage:light-dark(radial-gradient(120% 90% at 50% 38%,#ffffff 0%,#eef0f1 55%,#dfe2e4 100%),radial-gradient(120% 90% at 50% 38%,#2a2e31 0%,#191c1e 55%,#0f1112 100%));
+  --accent:light-dark(#121212,#eef0f0);--cls:#2e9e6a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.big{font-family:"Space Grotesk",Inter,sans-serif}
+h1{font-size:clamp(24px,3.2vw,34px);line-height:1.05;margin:0}
+h2{font-size:clamp(24px,3vw,32px);line-height:1.1;margin:0 0 6px}
+p{margin:0}
+button,input,select{font:inherit;color:inherit}
+.band{padding-block:clamp(22px,3vw,44px);padding-left:max(4vw,16px);padding-right:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header.band{padding-block:16px;display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header .sub{color:var(--mute);font-size:14px}
+
+/* 3D stage */
+#stage{position:relative;height:clamp(440px,70vh,780px);background:var(--stage);overflow:hidden;display:flex;flex-direction:column}
+#stage canvas{display:block;flex:1 1 0;min-height:0;width:100%;cursor:grab;touch-action:none}
+#stage canvas:active{cursor:grabbing}
+#read{position:absolute;left:max(4vw,16px);top:18px;pointer-events:none}
+#read .big{font-size:clamp(44px,7vw,84px);font-weight:700;line-height:1;letter-spacing:-.02em}
+#read .big small{font-size:.38em;font-weight:500;margin-left:4px}
+#chip{display:inline-flex;align-items:center;gap:8px;margin-top:10px;padding:6px 12px;border-radius:999px;background:var(--cls);color:#fff;font-weight:600;font-size:15px}
+#chip b{font-family:"Space Grotesk",sans-serif;font-size:17px}
+#flag{margin-top:8px;max-width:330px;font-size:13px;color:var(--mute)}
+#views{position:absolute;right:max(4vw,16px);top:18px;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
+.seg{display:inline-flex;background:light-dark(#ffffffcc,#111314cc);border:1px solid var(--line);border-radius:12px;padding:3px;gap:2px;backdrop-filter:blur(6px)}
+.seg button{border:0;background:none;padding:0 12px;min-height:38px;border-radius:9px;cursor:pointer;font-size:14px;font-weight:500}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+#hint{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);font-size:13px;color:var(--mute);white-space:nowrap;pointer-events:none}
+#load{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--mute);font-size:15px}
+#load .bar{width:220px;height:4px;background:var(--line);border-radius:4px;margin:10px auto 0;overflow:hidden}
+#load .bar i{display:block;height:100%;width:0;background:var(--ink)}
+
+/* controls */
+#ctl{border-bottom:1px solid var(--line)}
+.wlabel{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
+.wlabel label{font-weight:600}
+.num{display:flex;align-items:center;gap:6px}
+.num input{width:96px;height:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 10px;font-size:16px;text-align:right}
+.num button,.btn{height:44px;min-width:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);cursor:pointer;font-weight:600;padding:0 12px}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:44px;background:transparent;margin:0;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:10px;border-radius:6px;background:var(--trk,var(--line))}
+input[type=range]::-moz-range-track{height:10px;border-radius:6px;background:var(--trk,var(--line))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:30px;height:30px;margin-top:-10px;border-radius:50%;background:#fff;border:3px solid var(--ink);box-shadow:0 2px 8px #0004}
+input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:50%;background:#fff;border:3px solid var(--ink);box-shadow:0 2px 8px #0004}
+input[type=range]:focus-visible{outline:2px solid var(--ink);outline-offset:4px;border-radius:8px}
+#ticks{position:relative;height:20px;font-size:13px;color:var(--mute);margin:0 15px}
+#ticks span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:18px 28px;margin-top:22px}
+.field label{display:flex;justify-content:space-between;font-weight:600;font-size:15px}
+.field label output{font-weight:500;color:var(--mute)}
+.check{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--mute);min-height:32px;cursor:pointer}
+.check input{width:18px;height:18px;accent-color:var(--ink)}
+.tones{display:flex;gap:10px;margin-top:6px}
+.tones button{width:44px;height:44px;border-radius:50%;border:3px solid transparent;cursor:pointer;box-shadow:inset 0 0 0 1px #0002}
+.tones button[aria-pressed=true]{border-color:var(--ink)}
+.toggles{display:flex;flex-wrap:wrap;gap:4px 18px}
+
+/* metrics */
+#met h2{max-width:900px}
+#met .lead{color:var(--mute);max-width:760px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:0;margin-top:22px;border-top:2px solid var(--ink)}
+.fig{padding:16px 18px 18px 0;border-bottom:1px solid var(--line)}
+.fig .k{font-size:14px;color:var(--mute)}
+.fig .v{font-family:"Space Grotesk",sans-serif;font-size:clamp(30px,3.4vw,40px);font-weight:700;line-height:1.1}
+.fig .v small{font-size:.45em;font-weight:500;margin-left:3px}
+.fig .n{font-size:14px;margin-top:2px}
+.scale{margin-top:28px}
+.scale .bar{position:relative;display:flex;height:36px;border-radius:8px;overflow:visible}
+.scale .bar div{height:100%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:13px;font-weight:600;overflow:hidden;white-space:nowrap}
+.scale .bar div:first-child{border-radius:8px 0 0 8px}.scale .bar div:last-child{border-radius:0 8px 8px 0}
+#mk{position:absolute;top:-8px;width:4px;height:52px;background:var(--ink);border-radius:2px;transform:translateX(-50%);transition:left .15s}
+.scale .lbl{display:flex;justify-content:space-between;font-size:13px;color:var(--mute);margin-top:6px}
+
+/* history */
+#hist{background:var(--panel)}
+.hgrid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px;margin-top:18px;align-items:start}
+@media(max-width:860px){.hgrid{grid-template-columns:minmax(0,1fr)}}
+#chart{width:100%;height:240px;display:block}
+#log{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+#log li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+#log li button.row{all:unset;cursor:pointer;display:block;padding:4px 0}
+#log li button.row:focus-visible{outline:2px solid var(--ink)}
+#log .d{font-size:13px;color:var(--mute)}
+#log .w{font-weight:600}
+#log .del{height:36px;width:36px;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:pointer}
+.empty{color:var(--mute);padding:14px 0}
+.hint2{font-size:13px;color:var(--mute);margin-top:8px}
+
+/* method */
+#how .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:24px;margin-top:14px}
+#how h3{font-size:17px;margin:0 0 4px;font-family:"Space Grotesk",sans-serif}
+#how p,#how li{font-size:15px;color:var(--mute)}
+#how ul{margin:0;padding-left:18px}
+footer{border-top:1px solid var(--line);font-size:13px;color:var(--mute)}
+footer a{color:inherit}
+@media(max-width:600px){.scale .bar div{font-size:0}#stage{height:auto}#stage canvas{flex:none;height:min(66vh,520px)}#read{position:static;order:-1;padding:14px 16px 0;display:flex;align-items:center;gap:12px;flex-wrap:wrap}#read .big{font-size:44px}#chip{margin-top:0}#flag{flex-basis:100%;margin-top:0}#views{position:static;padding:0 16px 14px;align-items:center}#hint{display:none}}
+@media(prefers-reduced-motion:reduce){#mk{transition:none}}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head>
+<body>
+<header class="band">
+  <h1>fat.io</h1>
+  <p class="sub">A 3D body computed from weight, height, age and sex</p>
+</header>
+
+<section id="stage" aria-label="3D human model. Drag to rotate, scroll to zoom.">
+  <div id="load"><div><span id="loadTxt">Loading the 3D body…</span><div class="bar"><i id="loadBar"></i></div></div></div>
+  <div id="read" aria-live="polite">
+    <div class="big"><span id="kgBig">112</span><small>kg</small></div>
+    <div id="chip"><b id="bmiBig">36.6</b><span id="clsBig">Obesity class II</span></div>
+    <p id="flag"></p>
+  </div>
+  <div id="views">
+    <div class="seg" role="group" aria-label="View">
+      <button id="vFront" aria-pressed="true">Front</button><button id="vThree" aria-pressed="false">¾</button><button id="vSide" aria-pressed="false">Side</button><button id="vBack" aria-pressed="false">Back</button>
+    </div>
+  </div>
+  <p id="hint">Drag to rotate · scroll to zoom · right button pans</p>
+</section>
+
+<section id="ctl" class="band">
+ <div class="wrap">
+  <div class="wlabel">
+    <label for="weight">Weight</label>
+    <div class="num">
+      <button id="minus" aria-label="Decrease by 0.5 kg">−</button>
+      <input id="weightNum" type="number" inputmode="decimal" min="20" max="1000" step="0.5" aria-label="Weight in kg">
+      <span>kg</span>
+      <button id="plus" aria-label="Increase by 0.5 kg">+</button>
+    </div>
+  </div>
+  <input id="weight" type="range" min="0" max="1000" step="1" aria-label="Weight, from 20 to 1000 kg">
+  <div id="ticks" aria-hidden="true"></div>
+  <div class="grid">
+    <div class="field">
+      <label for="age">Age <output id="ageOut">38 years</output></label>
+      <input id="age" type="range" min="1" max="90" step="1" value="38">
+    </div>
+    <div class="field">
+      <label for="height">Height <output id="heightOut">175 cm</output></label>
+      <input id="height" type="range" min="60" max="220" step="1" value="175">
+      <label class="check"><input id="autoH" type="checkbox" checked> Typical height for age and sex</label>
+    </div>
+    <div class="field">
+      <label>Sex</label>
+      <div class="seg" role="group" aria-label="Sex" style="margin-top:6px">
+        <button id="sexF" aria-pressed="false">Female</button><button id="sexM" aria-pressed="true">Male</button>
+      </div>
+      <label style="margin-top:14px">Skin tone</label>
+      <div class="tones" id="tones"></div>
+    </div>
+    <div class="field">
+      <label>Show</label>
+      <div class="toggles">
+        <label class="check"><input id="ghost" type="checkbox"> Healthy-weight silhouette</label>
+        <label class="check"><input id="under" type="checkbox"> Underwear <span id="underNote" hidden>(always, under 18)</span></label>
+        <label class="check"><input id="spin" type="checkbox"> Auto-rotate</label>
+      </div>
+    </div>
+  </div>
+ </div>
+</section>
+
+<section id="met" class="band">
+ <div class="wrap">
+  <h2 id="headline">Obesity class II: 36 kg above a healthy weight</h2>
+  <p class="lead" id="lead"></p>
+  <div class="figs" id="figs"></div>
+  <div class="scale">
+    <div class="bar" id="scaleBar"><span id="mk"></span></div>
+    <div class="lbl"><span>BMI 15</span><span>BMI 60+</span></div>
+  </div>
+ </div>
+</section>
+
+<section id="hist" class="band">
+ <div class="wrap">
+  <div class="wlabel">
+    <h2>Measurement history</h2>
+    <button class="btn primary" id="save">Log today's measurement</button>
+  </div>
+  <div class="hgrid">
+    <svg id="chart" role="img" aria-label="Weight over time"></svg>
+    <div><ul id="log"></ul><p class="hint2" id="store"></p></div>
+  </div>
+ </div>
+</section>
+
+<section id="how" class="band">
+ <div class="wrap">
+  <h2>How the body is computed</h2>
+  <div class="cols">
+    <div><h3>A real anatomical mesh</h3><p>The body is the MakeHuman base mesh (public domain, CC0): 13.8 thousand vertices, subdivided to about 55 thousand. Age, sex and weight use the morph targets sculpted for that mesh. Photographic skin textures per age group, plus hair, eyebrows, eyelashes and eyes, also from MakeHuman, are refitted to the shape on every change.</p></div>
+    <div><h3>Weight becomes volume</h3><p>BMI gives the body-fat percentage (Deurenberg); fat and lean mass give the body density (Siri). The model searches for the shape whose volume, at your height, weighs exactly what the slider shows.</p></div>
+    <div><h3>Where fat accumulates</h3><p>Excess goes first to the abdomen, flanks and chest in the male pattern, and to the hips, thighs, buttocks and breasts in the female pattern. Beyond typical obesity a fat layer with gravitational sag is added (abdominal apron, breasts, arms). At extreme grades the signs described in clinical literature appear: an apron down to the knees, a "double belly", back rolls, a double chin, column-shaped legs with an ankle fold (lymphedema), stretch marks, acanthosis and stasis darkening on the legs.</p></div>
+    <div><h3>Honest limits</h3><ul><li>A visual estimate, not a diagnosis.</li><li>No human has been recorded above ~635 kg; the model reaches 1000 kg by extrapolation.</li><li>Waist and hip are measured on the 3D mesh and may differ from a real tape by a few centimetres.</li><li>Under 18, classification uses the IOTF cut-offs (Cole, 2000), not the adult ones.</li></ul></div>
+  </div>
+ </div>
+</section>
+<footer class="band"><div class="wrap">Mesh, morph targets, skeleton weights, skin, hair, eye and eyelash textures: <a href="https://github.com/makehumancommunity/makehuman">MakeHuman</a> (CC0). Classification: WHO. Prototype — not a substitute for professional assessment.</div></footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

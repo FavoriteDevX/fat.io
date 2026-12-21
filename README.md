@@ -1,2 +1,96 @@
 # fat.io
-a cientific simulator that allows you see and change the weight of a 3D model
+
+A scientific simulator that lets you see, and change, the weight of a realistic 3D human body.
+
+Drag a slider from **20 kg to 1000 kg** and the body gains or loses fat region by region, with the shape solved so that its volume, at an estimated body density, weighs exactly what the slider says. Age, height, sex and skin tone are adjustable, and the model can be rotated and zoomed with the mouse.
+
+![fat.io showing a 190 kg man](docs/screenshot.jpg)
+
+## Features
+
+- **Real anatomical mesh.** The MakeHuman base mesh (14.1k vertices, Catmull–Clark subdivided to about 55k) with its sculpted age, sex and weight morph targets.
+- **Photographic skin.** CC0 MakeHuman skin textures for young, middle-aged and older bodies, light and dark, tinted to four tones; procedural pores, cellulite, stretch marks and lymphedema skin relief on top.
+- **Hair, eyebrows, eyelashes and eyes** that are refitted to the head on every change, and grey with age.
+- **Weight is volume.** BMI → body-fat % (Deurenberg) → body density (Siri, two-compartment) → required volume. A per-sex, per-age table of volume against a fat parameter is built on the fly and inverted, so the model's mass stays within about 1% of the requested weight.
+- **Sex-specific fat distribution.** Android (abdomen, flanks, chest) and gynoid (hips, thighs, buttocks, breasts) patterns, with a fat layer and gravitational sag beyond typical obesity.
+- **Extreme obesity, as described in clinical literature.** Abdominal apron (pannus) down to the knees at the highest grades, "double belly", back and flank rolls, double chin and nape roll, column-shaped legs with an ankle cuff (lymphedema), medial thigh and knee fat pads, stretch marks, acanthosis nigricans, intertrigo in deep folds and stasis darkening on the lower legs.
+- **Thinness too.** Below average weight the body follows MakeHuman's minimum-weight targets, down to an anatomical minimum where the skeleton and organs cannot shrink further.
+- **Metrics.** BMI and WHO class (IOTF cut-offs under 18), body-fat %, fat and lean mass, waist and hip measured on the mesh, waist-to-height and waist-to-hip ratios, healthy-weight range, WHO/NIH comorbidity risk and body volume.
+- **Healthy-weight silhouette** overlay, front, ¾, side and back views, light and dark themes that follow the system setting, mobile layout.
+- **Measurement history** with a chart, kept in the browser's `localStorage`.
+
+## Running it
+
+It is a static site with no build step. Serve the folder with any static web server and open it in a browser with WebGL 2:
+
+```bash
+python3 -m http.server 8000
+```
+
+Then open <http://localhost:8000>. Opening `index.html` straight from the file system will not work, because browsers block `fetch` on `file://` URLs.
+
+three.js 0.170 is loaded from the jsDelivr CDN through an import map, and the fonts come from Google Fonts, so the page needs an internet connection.
+
+## Project layout
+
+```
+index.html                 page, styles and import map
+app.js                     scene, materials, UI, metrics and history
+body.js                    body engine: morphs, fat layer, folds, subdivision, proxy fitting, physiology
+assets/model.json          packed mesh, morph targets, region fields, UVs and proxies (base64)
+assets/textures/           WebP skin, hair, eyebrow, eyelash and eye textures + textures.json
+tools/preprocess.py        builds assets/model.json from the MakeHuman data
+tools/textures.py          builds assets/textures/ from the MakeHuman system assets
+docs/screenshot.jpg        image used in this README
+```
+
+## How the body is computed
+
+1. **Physiology.** Body fat comes from BMI, age and sex with the Deurenberg equations (adult and child versions), softly saturating near 72%. Density follows Siri's two-compartment model (fat 0.9007 g/cm³, lean 1.100 g/cm³). Residual lung air is added to get the body volume.
+2. **Shape search.** `BodyEngine.buildTable` evaluates the body over a range of a single fat parameter `f` (negative = thinner than MakeHuman's minimum, 0–1 = MakeHuman's range, above 1 = extrapolated excess) and records the mesh volume. The requested volume, scaled to the chosen height, is then inverted from that table.
+3. **Deformation.** For a given `f`, `BodyEngine.evaluate` blends the macro targets (sex × age × weight), adds regional measurement targets, rotates the arms and legs outward as the torso and limbs thicken, and then displaces a fat layer along smoothed normals. The layer's thickness is weighted per region (android vs gynoid), sags under gravity, is Laplacian-smoothed, and finally receives the skin folds of severe obesity.
+4. **Rendering.** The coarse mesh is subdivided once with a precomputed sparse Catmull–Clark matrix, split along texture seams, and drawn with a physically based skin material in three.js. Per-vertex ambient occlusion comes from mesh concavity, and hair, eyebrows, eyelashes and eyes are fitted with MakeHuman's proxy method (three reference vertices plus a scaled offset).
+
+## Rebuilding the assets
+
+The committed `assets/` are generated. To rebuild them you need:
+
+- the `makehuman/data` folder from the [MakeHuman repository](https://github.com/makehumancommunity/makehuman) (base mesh, targets, rig weights, high-poly eyes and their material);
+- the [MakeHuman system assets](https://files.makehumancommunity.org/asset_packs/makehuman_system_assets/), CC0 edition, unzipped (skins, hair, eyebrows, eyelashes);
+- Python 3 with NumPy and Pillow (with WebP support).
+
+```bash
+python3 tools/preprocess.py path/to/makehuman/data assets/model.json path/to/system_assets
+```
+
+```bash
+python3 tools/textures.py path/to/system_assets path/to/makehuman/data assets/textures
+```
+
+## Limits
+
+- It is a visual estimate, not a diagnosis.
+- No human has been recorded above about 635 kg; the model reaches 1000 kg by extrapolation, and the page says so.
+- Waist and hip are measured on the mesh as convex-hull perimeters and may differ from a real tape by a few centimetres.
+- Body fat and density come from population formulas; individuals vary.
+- All bodies share one base mesh and texture set, so faces and proportions are generic.
+- Known artefacts: above roughly 500 kg the lumbar roll forms a ledge that is too straight, and the neck of very heavy bodies looks like a ring.
+- Tested in Chromium with software WebGL; performance on phones has not been measured.
+
+## Content policy
+
+Adults can be shown without clothes, because body shape is the point of the tool. Anyone under 18 is always shown in underwear (girls with a top), and the underwear toggle cannot be switched off for them.
+
+## References
+
+- WHO. *Obesity: preventing and managing the global epidemic* (BMI classes; waist cut-offs).
+- Cole TJ, Bellizzi MC, Flegal KM, Dietz WH. *Establishing a standard definition for child overweight and obesity worldwide.* BMJ 2000 (IOTF cut-offs).
+- Deurenberg P, Weststrate JA, Seidell JC. *Body mass index as a measure of body fatness.* Br J Nutr 1991.
+- Siri WE. *Body composition from fluid spaces and density.* 1961.
+- NIH/NHLBI. *Clinical Guidelines on the Identification, Evaluation, and Treatment of Overweight and Obesity in Adults* (BMI × waist risk table).
+
+## Credits
+
+- Base mesh, morph targets, skeleton weights, skin, hair, eyebrow, eyelash and eye assets: [MakeHuman](http://www.makehumancommunity.org/), released under **CC0 1.0**.
+- 3D rendering: [three.js](https://threejs.org/) (MIT), loaded from a CDN.
+- Fonts: Inter and Space Grotesk (SIL Open Font License), from Google Fonts.

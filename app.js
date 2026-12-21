@@ -1,0 +1,739 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { loadModel, BodyEngine, buildSubdivision, fitProxy, ageParam, bodyFat, density } from './body.js';
+
+{
+const $ = (id) => document.getElementById(id);
+const fmt = (x, d = 1) => x.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+// ---------------- references ----------------
+const TONES = [['Light', '#e8c6af'], ['Medium', '#cfa085'], ['Tan', '#a06e52'], ['Dark', '#634032']];
+const CLASSES = [ // adult BMI (WHO)
+  { max: 16, name: 'Severe thinness', c: '#2f6fae' },
+  { max: 18.5, name: 'Underweight', c: '#3b8fd0' },
+  { max: 25, name: 'Healthy weight', c: '#2e9e6a' },
+  { max: 30, name: 'Overweight', c: '#c99a12' },
+  { max: 35, name: 'Obesity class I', c: '#e07a24' },
+  { max: 40, name: 'Obesity class II', c: '#d44a2a' },
+  { max: Infinity, name: 'Obesity class III', c: '#a3192b' },
+];
+// IOTF cut-offs (Cole et al., 2000) equivalent to adult BMI 25 and 30, ages 2 to 18
+const IOTF = {
+  OW: [[18.41, 17.89, 17.55, 17.42, 17.55, 17.92, 18.44, 19.10, 19.84, 20.55, 21.22, 21.91, 22.62, 23.29, 23.90, 24.46, 25],
+       [18.02, 17.56, 17.28, 17.15, 17.34, 17.75, 18.35, 19.07, 19.86, 20.74, 21.68, 22.58, 23.34, 23.94, 24.37, 24.70, 25]],
+  OB: [[20.09, 19.57, 19.29, 19.30, 19.78, 20.63, 21.60, 22.77, 24.00, 25.10, 26.02, 26.84, 27.63, 28.30, 28.88, 29.41, 30],
+       [19.81, 19.36, 19.15, 19.17, 19.65, 20.51, 21.57, 22.81, 24.11, 25.42, 26.67, 27.76, 28.57, 29.11, 29.43, 29.69, 30]],
+};
+const iotf = (kind, age, male) => IOTF[kind][male ? 0 : 1][clamp(Math.round(age) - 2, 0, 16)];
+// approximate median height (cm), ages 1 to 18; adults lose a little after 45
+const HM = [76, 87, 96, 103, 110, 116, 122, 128, 133, 138, 143, 149, 156, 164, 170, 173, 174, 174];
+const HF = [74, 86, 95, 102, 109, 115, 121, 127, 133, 138, 144, 151, 157, 160, 161, 161, 161, 161];
+function typicalHeight(age, male) {
+  const t = male ? HM : HF;
+  if (age <= 18) return t[clamp(Math.round(age), 1, 18) - 1];
+  return Math.round(t[17] - Math.max(0, age - 45) * 0.12 - Math.max(0, age - 65) * 0.18);
+}
+const kgFromU = (u) => 20 * Math.pow(50, u / 1000);
+const uFromKg = (kg) => 1000 * Math.log(kg / 20) / Math.log(50);
+
+// ---------------- state ----------------
+const state = { kg: 112, age: 38, sex: 1, cm: 174, autoH: true, tone: 1, ghost: false, under: false, spin: false, view: 'front' };
+
+// ---------------- scene ----------------
+const stage = $('stage');
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+stage.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.42;
+const camera = new THREE.PerspectiveCamera(28, 1, 0.05, 60);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = 0.08;
+controls.minDistance = 0.6; controls.maxDistance = 14;
+controls.minPolarAngle = 0.15; controls.maxPolarAngle = Math.PI * 0.62;
+let userZoomed = false;
+controls.addEventListener('start', () => { stage.querySelectorAll('#views button').forEach(b => b.setAttribute('aria-pressed', 'false')); });
+renderer.domElement.addEventListener('wheel', () => { userZoomed = true; }, { passive: true });
+
+const key = new THREE.DirectionalLight(0xfff6ee, 2.3);
+key.position.set(2.2, 4.2, 3.2); key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0004; key.shadow.normalBias = 0.025;
+const fill = new THREE.DirectionalLight(0xdfe9ff, 0.7); fill.position.set(-3.5, 2.2, 2.0);
+const rim = new THREE.DirectionalLight(0xffffff, 1.6); rim.position.set(-1.2, 3.2, -4);
+const rim2 = new THREE.DirectionalLight(0xfff4ea, 0.9); rim2.position.set(3, 2, -3);
+const hemi = new THREE.HemisphereLight(0xffffff, 0x8a7a70, 0.35);
+scene.add(key, key.target, fill, rim, rim2, hemi);
+const floor = new THREE.Mesh(new THREE.CircleGeometry(6, 64), new THREE.ShadowMaterial({ opacity: 0.22 }));
+floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+const blobTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
+  const r = g.createRadialGradient(64, 64, 0, 64, 64, 64); r.addColorStop(0, 'rgba(0,0,0,.55)'); r.addColorStop(0.45, 'rgba(0,0,0,.22)'); r.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = r; g.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c); })();
+const blob = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false }));
+blob.rotation.x = -Math.PI / 2; blob.position.y = 0.002; scene.add(blob);
+
+// ---------------- materials ----------------
+const NOISE = `
+float h31(vec3 p){ p = fract(p*0.3183099+vec3(.1,.2,.3)); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+float vn(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.0-2.0*f);
+  return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),
+             mix(mix(h31(i+vec3(0,0,1)),h31(i+vec3(1,0,1)),f.x),mix(h31(i+vec3(0,1,1)),h31(i+vec3(1,1,1)),f.x),f.y),f.z); }
+vec3 bumpN(vec3 sp, vec3 n, float h, float fd){
+  vec3 sx=dFdx(sp), sy=dFdy(sp); vec3 r1=cross(sy,n), r2=cross(n,sx);
+  float det=dot(sx,r1)*fd; vec2 dh=vec2(dFdx(h),dFdy(h));
+  vec3 g=sign(det)*(dh.x*r1+dh.y*r2); return normalize(abs(det)*n-g);
+}`;
+const uCell = { value: 0 }, uDetail = { value: 1 }, uUnder = { value: 0 }, uClothC = { value: new THREE.Color('#2a2f38') };
+function makeSkin() {
+  const m = new THREE.MeshPhysicalMaterial({
+    vertexColors: true, roughness: 0.52, metalness: 0, specularIntensity: 0.5,
+    sheen: 0.3, sheenRoughness: 0.55, sheenColor: new THREE.Color(0.8, 0.45, 0.38),
+    clearcoat: 0.05, clearcoatRoughness: 0.6,
+  });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uCell = uCell; sh.uniforms.uDetail = uDetail; sh.uniforms.uUnder = uUnder; sh.uniforms.uClothC = uClothC;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec3 rest; attribute float cell; attribute float clothD; attribute vec2 fx; varying vec3 vRest; varying float vCell; varying float vCloth; varying vec2 vFx;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRest = rest; vCell = cell; vCloth = clothD; vFx = fx;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRest; varying float vCell; varying float vCloth; varying vec2 vFx; uniform float uCell; uniform float uDetail; uniform float uUnder; uniform vec3 uClothC;' + NOISE)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+      float clothM = uUnder * smoothstep(-0.008, 0.008, vCloth);
+      float fwc = length(fwidth(vRest));
+      diffuseColor.rgb *= 1.0 + (vn(vRest*2.7)-0.5)*0.035;
+      // stretch marks (overstretched skin): thin clustered streaks, pink when recent, silvery with time
+      float stK = vFx.x * (1.0 - clothM);
+      if (stK > 0.01) {
+        vec3 q = vec3(vRest.x*26.0 + vRest.y*7.0, vRest.y*2.6, vRest.z*26.0 - vRest.y*5.0);
+        float line = 1.0 - smoothstep(0.0, 0.05, abs(vn(q) - 0.5));
+        float grp = smoothstep(0.42, 0.62, vn(vRest*1.4 + 7.3));
+        float sm = line * grp * stK * smoothstep(0.03, 0.01, fwc);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.16, 0.95, 1.0) + 0.02, sm * 0.55);
+      }
+      diffuseColor.rgb = mix(diffuseColor.rgb, uClothC, clothM);`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.92, clothM);')
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      {
+        float fw = length(fwidth(vRest));
+        float pores = (vn(vRest*95.0)-0.5) * smoothstep(0.004,0.0015,fw);
+        float fine = (vn(vRest*30.0)-0.5) * smoothstep(0.012,0.005,fw);
+        float c = vCell*uCell; float cel = 0.0;
+        if (c > 0.001) { float a = vn(vRest*7.5); float b = vn(vRest*15.0+3.1); cel = -(pow(abs(a-0.5)*2.0,0.8) + 0.35*b) * c * smoothstep(0.05,0.02,fw); }
+        // chronic lymphedema skin (legs, extreme grades): cobblestone relief
+        float ly = vFx.y; float lym = 0.0;
+        if (ly > 0.001) { lym = -(pow(abs(vn(vRest*5.0)-0.5)*2.0, 0.6) + 0.4*vn(vRest*13.0)) * ly * smoothstep(0.06,0.025,fw); }
+        float h = (pores*0.00032 + fine*0.00035 + cel*0.0025 + lym*0.006) * uDetail * (1.0 - clothM);
+        normal = bumpN(-vViewPosition, normal, h, faceDirection);
+      }`);
+  };
+  m.customProgramCacheKey = () => 'skin-v3';
+  return m;
+}
+const skin = makeSkin();
+const eyeMat = new THREE.MeshPhysicalMaterial({ roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.03, alphaTest: 0.5 });  // cornea: alpha 0 in the texture
+function hairMaterial(extra = {}) {
+  return new THREE.MeshStandardMaterial({ visible: false, alphaToCoverage: true, alphaTest: 0.04, side: THREE.DoubleSide, roughness: 0.62, metalness: 0, ...extra });
+}
+const hairMats = { short02: hairMaterial({ normalScale: new THREE.Vector2(0.6, 0.6) }), ponytail01: hairMaterial(), brows: hairMaterial({ roughness: 0.8 }), lashes: hairMaterial({ roughness: 0.7, opacity: 0.75 }) };
+
+// ---------------- textures (MakeHuman CC0), loaded on demand ----------------
+const texLoader = new THREE.TextureLoader();
+const texCache = new Map();
+let manifest = null;
+function loadTex(url, srgb = true) {
+  if (texCache.has(url)) return texCache.get(url);
+  const p = new Promise((res, rej) => texLoader.load(url, (t) => {
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    res(t);
+  }, undefined, rej));
+  texCache.set(url, p);
+  return p;
+}
+const lin = (hex) => new THREE.Color(hex);           // colour in the linear working space
+let skinAvg = null, skinKey = '';
+function skinKeyFor() {
+  const y = state.age, dark = state.tone >= 2 ? 'dark' : 'light';
+  const grp = y < 35 ? 'young' : y < 60 ? 'middleage' : 'old';
+  const sx = y < 10 ? 'm' : state.sex ? 'm' : 'f';    // before puberty the torso is the same for both sexes
+  return `${grp}-${dark}-${sx}`;
+}
+function applySkinTint() {
+  const tone = lin(TONES[state.tone][1]);
+  if (skinAvg) skin.color.setRGB(tone.r / skinAvg[0], tone.g / skinAvg[1], tone.b / skinAvg[2]);
+  else skin.color.copy(tone);
+}
+function refreshSkinTexture() {
+  if (!manifest) return;
+  const k = skinKeyFor();
+  if (k === skinKey) { applySkinTint(); return; }
+  skinKey = k;
+  const info = manifest.skins[k];
+  loadTex(info.file).then((t) => {
+    if (skinKey !== k) return;
+    const had = !!skin.map;
+    skin.map = t; skinAvg = info.avg; applySkinTint();
+    if (!had) skin.needsUpdate = true;
+  }).catch(() => {});
+}
+function hairColor() {
+  const y = state.age, dark = state.tone >= 2;
+  const c = lin(y < 12 && !dark ? '#5b412e' : dark ? '#17110d' : '#35251a');
+  c.lerp(lin('#8f8a84'), smooth(38, 72, y)).lerp(lin('#d8d4cc'), smooth(68, 90, y) * 0.55);
+  return c;
+}
+function applyHairColors() {
+  if (!manifest) return;
+  const h = hairColor(), H = manifest.hair;
+  const set = (mat, c, mean) => mat.color.setRGB(c.r / mean, c.g / mean, c.b / mean);
+  set(hairMats.short02, h, H.short02.mean); set(hairMats.ponytail01, h, H.ponytail01.mean);
+  const b = h.clone().lerp(lin(state.tone >= 2 ? '#120c09' : '#2a1d14'), 0.45);
+  set(hairMats.brows, b, H.brows.mean);
+  set(hairMats.lashes, lin('#0d0907'), H.lashes.mean);
+}
+const ghostMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
+  uniforms: { color: { value: new THREE.Color('#2e9e6a') } },
+  vertexShader: 'varying vec3 vN; varying vec3 vV; void main(){ vec4 mv=modelViewMatrix*vec4(position,1.); vN=normalize(normalMatrix*normal); vV=-mv.xyz; gl_Position=projectionMatrix*mv; }',
+  fragmentShader: 'uniform vec3 color; varying vec3 vN; varying vec3 vV; void main(){ float f=1.0-abs(dot(normalize(vN),normalize(vV))); f=pow(f,3.0); gl_FragColor=vec4(color, 0.03+0.9*f); }',
+});
+
+// ---------------- body ----------------
+let colorTimer = 0;
+let E, SD, RD, geo, mesh, ghostGeo, ghost, coarse, fine, fineN, rPos, rNor, fineRest, lastSolve;
+const proxies = {};   // hair, eyebrows, eyelashes, eyes
+const tables = new Map();
+let tableTimer = 0;
+function table(sex, age) {
+  const k = sex + '|' + age;
+  if (tables.has(k)) return tables.get(k);
+  // while dragging, use the nearest table and compute the exact one on a pause
+  let best = null, bd = Infinity;
+  for (const t of tables.values()) if (t.sexK === sex && Math.abs(t.ageK - age) < bd) { bd = Math.abs(t.ageK - age); best = t; }
+  if (best && bd > 0) {
+    clearTimeout(tableTimer);
+    tableTimer = setTimeout(() => { if (!tables.has(k)) { const t = E.buildTable(sex, ageParam(age)); t.sexK = sex; t.ageK = age; tables.set(k, t); update(); } }, 220);
+    return best;
+  }
+  const t = E.buildTable(sex, ageParam(age)); t.sexK = sex; t.ageK = age; tables.set(k, t);
+  return t;
+}
+
+function solve(st, kg) {
+  const t = table(st.sex, st.age);
+  const h = st.cm / 100, bmi = kg / (h * h);
+  const bf = bodyFat(bmi, st.age, st.sex);
+  const rho = density(bf);                       // kg/L
+  const air = 2.6 * (h / 1.75) ** 3 * (st.age < 12 ? 0.8 : 1); // residual lung air + gas (L)
+  const VL = kg / rho + air;
+  const k = h / t.H;                              // metres per model decimetre
+  const Vmodel = VL / (1000 * k ** 3);
+  const r = BodyEngine.solveF(t, Vmodel);
+  return { ...r, k, bmi, bf, rho, air, VL };
+}
+
+function shape(st, kg, P) {
+  const s = solve(st, kg);
+  const info = E.evaluate({ sex: st.sex, age: ageParam(st.age), f: s.f }, P);
+  const [lo] = E.bounds(P);
+  const Vm = E.volume(P) * s.k ** 3 * 1000;
+  return { ...s, ...info, lo, modelKg: (Vm - s.air) * s.rho };
+}
+
+function toWorld(src, dst, s) {
+  for (let i = 0; i < src.length; i += 3) {
+    dst[i] = src[i] * s.k; dst[i + 1] = (src[i + 1] - s.lo) * s.k; dst[i + 2] = (src[i + 2] - 0.25) * s.k;
+  }
+}
+
+let colorF = null;
+// Per-vertex colour = modulation over the photographic texture: occlusion in folds, intertrigo, acanthosis, venous stasis;
+// fx = (stretch marks, lymphedema skin).
+const hash3 = (x, y, z) => { const h = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453; return h - Math.floor(h); };
+function buildColors(P = coarse, T = 0) {
+  const m = E.m, b = m.base, F = m.fields, nv = E.nv;
+  colorF = lastSolve ? lastSolve.f : null;
+  const out = new Float32Array(nv * 3), fxC = new Float32Array(nv * 3);
+  const cav = new Float32Array(nv); E.cavity(P, cav, 5);
+  const cav2 = new Float32Array(nv); E.cavity(P, cav2, 14);
+  const area = new Float32Array(nv); E.vertexArea(P, area);
+  const Tp = Math.max(0, T), yrs = state.age;
+  const fold = smooth(0.15, 1.5, Tp), acan = smooth(0.3, 2.0, Tp) * smooth(10, 16, yrs), stasis = smooth(1.6, 4.0, Tp) * smooth(16, 30, yrs);
+  const lymphSkin = smooth(2.2, 5.0, Tp);
+  const fresh = smooth(60, 25, yrs);           // recent (pink) vs old (silvery) stretch marks
+  const sc = lastSolve ? 1 / lastSolve.k : 10;  // model dm per metre
+  for (let i = 0; i < nv; i++) {
+    let r = 1, g = 1, bl = 1;
+    if (E.isBody[i] || E.isGen[i]) {
+      const x = b[i * 3], y = b[i * 3 + 1], z = b[i * 3 + 2];
+      // occlusion: fine concavity (creases) and broad concavity (between fat lobes)
+      const ao = clamp(cav[i] / 0.07, 0, 1) * 0.55 + clamp(cav2[i] / 0.3, 0, 1) * 0.45;
+      const occ = 1 - 0.42 * Math.pow(ao, 0.85);
+      r *= occ; g *= occ; bl *= occ;
+      // intertrigo in deep folds (moisture/friction): reddish brown
+      const it = clamp(cav[i] / 0.06 - 0.35, 0, 1) * fold;
+      r *= 1 - 0.05 * it; g *= 1 - 0.16 * it; bl *= 1 - 0.14 * it;
+      // acanthosis nigricans: nape, armpits, groin
+      const nape = F.neck[i] * smooth(0.0, -0.3, z) + F.head[i] * smooth(6.4, 6.0, y) * smooth(-0.2, -0.5, z);
+      const axil = (F.upperarm[i] * F.chest[i]) * 4;
+      const groin = F.thigh[i] * F.pelvis[i] * 4;
+      const an = clamp(nape + axil + groin, 0, 1) * acan * (0.6 + 0.4 * hash3(x * 3, y * 3, z * 3));
+      r *= 1 - 0.3 * an; g *= 1 - 0.38 * an; bl *= 1 - 0.42 * an;
+      // ochre stasis dermatitis on the legs (lymphedema / venous insufficiency)
+      const st = F.shin[i] * smooth(-4.6, -6.6, y) * stasis * (0.55 + 0.45 * hash3(x * 2.1, y * 2.1, z * 2.1));
+      r *= 1 - 0.12 * st; g *= 1 - 0.32 * st; bl *= 1 - 0.42 * st;
+      // stretch marks where skin stretched beyond ~1.8× its original area
+      const strReg = clamp(F.abdomen[i] + F.pelvis[i] + F.breast[i] + F.thigh[i] * 0.9 + F.upperarm[i] * 0.8 + (F.chest[i] * smooth(3.8, 2.6, y)), 0, 1);
+      const ratio = area[i] / Math.max(1e-6, E.restArea[i]);
+      fxC[i * 3] = strReg * smooth(1.7, 3.6, ratio) * smooth(9, 14, yrs) * (0.55 + 0.45 * fresh);
+      fxC[i * 3 + 1] = F.shin[i] * smooth(-4.2, -6.4, y) * lymphSkin;
+      void sc;
+    }
+    out[i * 3] = r; out[i * 3 + 1] = g; out[i * 3 + 2] = bl;
+  }
+  const fc = new Float32Array(SD.n * 3), rc = new Float32Array(RD.n * 3);
+  SD.apply(out, fc); SD.gather(fc, rc, 3);
+  geo.setAttribute('color', new THREE.BufferAttribute(rc, 3));
+  const ff = new Float32Array(SD.n * 3), rf = new Float32Array(RD.n * 3);
+  SD.apply(fxC, ff); SD.gather(ff, rf, 3);
+  const fx = new Float32Array(RD.n * 2); for (let i = 0; i < RD.n; i++) { fx[i * 2] = rf[i * 3]; fx[i * 2 + 1] = rf[i * 3 + 1]; }
+  geo.setAttribute('fx', new THREE.BufferAttribute(fx, 2));
+  refreshSkinTexture(); applyHairColors();
+}
+
+// underwear as a distance field (dm, on the base body): clean edge computed per pixel
+function clothField() {
+  const b = E.m.base, F = E.m.fields, nv = E.nv, out = new Float32Array(nv * 3);
+  const nipR = [1, -1].map(sd => { let z = -1e9, p = null; for (let i = 0; i < nv; i++) if (E.isBody[i] && F.breast[i] > 0.3 && b[i * 3] * sd > 0 && b[i * 3 + 2] > z) { z = b[i * 3 + 2]; p = [b[i * 3], b[i * 3 + 1], b[i * 3 + 2]]; } return p; });
+  const bra = !state.sex;   // covered girls and women always get a top
+  for (let i = 0; i < nv; i++) {
+    const x = b[i * 3], y = b[i * 3 + 1], z = b[i * 3 + 2], ax = Math.abs(x);
+    let d;
+    if (F.armL[i] + F.armR[i] + F.hand[i] > 0.2 || F.head[i] > 0.2) d = -1;
+    else {
+      const wf = smooth(-0.3, 0.5, z);
+      const cut = (-1.0 + 0.92 * smooth(0.35, 1.55, ax)) * (1 - wf) + (-0.6 + 1.0 * smooth(0.25, 1.35, ax)) * wf;
+      d = Math.min(0.95 - y, y - cut);
+      if (bra) {
+        for (const p of nipR) d = Math.max(d, 0.6 - Math.hypot(x - p[0], (y - p[1]) * 1.12, (z - p[2]) * 0.8));
+        d = Math.max(d, Math.min(3.56 - y, y - 3.28));
+      }
+    }
+    out[i * 3] = d;
+  }
+  const fo = new Float32Array(SD.n * 3); SD.apply(out, fo);
+  const a = new Float32Array(SD.n); for (let i = 0; i < SD.n; i++) a[i] = fo[i * 3];
+  const ra = new Float32Array(RD.n); SD.gather(a, ra, 1);
+  geo.setAttribute('clothD', new THREE.BufferAttribute(ra, 1));
+}
+
+const covered = () => state.under || state.age < 18;   // under 18: always in underwear
+let lastCovered = null;
+function rebuildIndex() {
+  lastCovered = covered();
+  const body = Array.from(RD.idx[0]);
+  const gen = state.sex && !covered() ? Array.from(RD.idx[1]) : [];
+  geo.setIndex(body.concat(gen));
+  ghostGeo.setIndex(Array.from(SD.idx[0]));
+  uUnder.value = covered() ? 1 : 0;
+}
+
+let ghostKey = '';
+function updateGhost() {
+  ghost.visible = state.ghost;
+  if (!state.ghost) return;
+  const h = state.cm / 100;
+  const healthyKg = (state.age >= 18 ? 22 : (iotf('OW', state.age, state.sex) - 3)) * h * h;
+  const k = [state.sex, state.age, state.cm].join('|');
+  if (k === ghostKey) return;
+  ghostKey = k;
+  const P = new Float32Array(E.nv * 3);
+  const s = shape(state, healthyKg, P);
+  const W = new Float32Array(E.nv * 3); toWorld(P, W, s);
+  const pos = ghostGeo.attributes.position.array; SD.apply(W, pos);
+  ghostGeo.attributes.position.needsUpdate = true; ghostGeo.computeVertexNormals();
+}
+
+function frame(force) {
+  const box = new THREE.Box3().setFromBufferAttribute(geo.attributes.position);
+  const size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
+  const aspect = camera.aspect, vf = THREE.MathUtils.degToRad(camera.fov) / 2;
+  const hf = Math.atan(Math.tan(vf) * aspect);
+  const need = Math.max(size.y * 0.56 / Math.tan(vf), Math.max(size.x, size.z) * 0.62 / Math.tan(hf)) + size.z * 0.5;
+  const target = new THREE.Vector3(0, c.y * 0.98, 0);
+  if (force || !userZoomed) {
+    const dir = camera.position.clone().sub(controls.target).normalize();
+    camAnim = { from: camera.position.clone(), to: target.clone().add(dir.multiplyScalar(need)), tf: controls.target.clone(), tt: target, t: 0 };
+  }
+  // shadow follows the body size
+  const r = Math.max(size.x, size.y, size.z) * 0.75;
+  const sc = key.shadow.camera; sc.left = -r; sc.right = r; sc.top = r; sc.bottom = -r; sc.near = 0.1; sc.far = 20; sc.updateProjectionMatrix();
+  blob.scale.set(size.x * 0.75 + 0.2, Math.max(size.z, 0.3) * 1.5 + 0.15, 1);
+  key.target.position.copy(c);
+  key.position.copy(c).add(new THREE.Vector3(2.2, 4.2, 3.2));
+}
+let camAnim = null;
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function updateProxies(s) {
+  const hairK = state.sex ? 'hairM' : 'hairF';
+  for (const [k, o] of Object.entries(proxies)) {
+    const vis = k === 'hairM' || k === 'hairF' ? k === hairK && state.age >= 2 : true;
+    o.mesh.visible = vis;
+    if (!vis) continue;
+    fitProxy(coarse, o.p, o.tmp);
+    const pos = o.geo.attributes.position.array, map = o.p.map, t = o.tmp;
+    for (let i = 0; i < map.length; i++) {
+      const a = map[i] * 3, b = i * 3;
+      pos[b] = t[a] * s.k; pos[b + 1] = (t[a + 1] - s.lo) * s.k; pos[b + 2] = (t[a + 2] - 0.25) * s.k;
+    }
+    o.geo.attributes.position.needsUpdate = true;
+    o.geo.computeVertexNormals();
+    o.geo.computeBoundingSphere();
+  }
+}
+
+let pending = false, prevBox = 0;
+function update() { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; apply(); }); } }
+function apply() {
+  if (!E) { renderUI(null); return; }
+  const s = shape(state, state.kg, coarse);
+  lastSolve = s;
+  const W = new Float32Array(E.nv * 3); toWorld(coarse, W, s);
+  SD.apply(W, fine);
+  SD.normals(fine, fineN, [0, 1]);
+  SD.gather(fine, rPos, 3); SD.gather(fineN, rNor, 3);
+  geo.attributes.position.needsUpdate = true; geo.attributes.normal.needsUpdate = true;
+  geo.computeBoundingSphere();
+  updateProxies(s);
+  uCell.value = (state.sex ? 0.25 : 1) * smooth(26, 45, s.bf) * smooth(12, 20, state.age) * smooth(2.2, 0.8, s.T);
+  if (colorF === null || Math.abs(colorF - s.f) > 0.06) { clearTimeout(colorTimer); colorTimer = setTimeout(() => buildColors(coarse, lastSolve.T), 90); }
+  updateGhost();
+  if (covered() !== lastCovered) { clothField(); rebuildIndex(); }
+  const bw = Math.round(geo.boundingSphere.radius * 20);
+  if (bw !== prevBox) { prevBox = bw; frame(false); }
+  renderUI(s);
+}
+
+// ---------------- UI ----------------
+function classify(bmi, age, male) {
+  if (age < 2) return { name: 'No BMI cut-off under age 2', c: '#6b7075', kid: true };
+  if (age < 18) {
+    const ow = iotf('OW', age, male), ob = iotf('OB', age, male);
+    if (bmi >= ob) return { name: 'Obesity (IOTF)', c: '#d44a2a', kid: true, ow, ob };
+    if (bmi >= ow) return { name: 'Overweight (IOTF)', c: '#c99a12', kid: true, ow, ob };
+    return { name: 'Not overweight (IOTF)', c: '#2e9e6a', kid: true, ow, ob };
+  }
+  return CLASSES.find(k => bmi < k.max);
+}
+function risk(bmi, waist, male, age) {
+  if (age < 18) return '—';
+  const high = male ? waist > 102 : waist > 88;
+  if (bmi < 18.5) return 'Increased (malnutrition)';
+  if (bmi < 25) return high ? 'Increased' : 'Low';
+  if (bmi < 30) return high ? 'High' : 'Increased';
+  if (bmi < 35) return high ? 'Very high' : 'High';
+  if (bmi < 40) return 'Very high';
+  return 'Extremely high';
+}
+
+function renderUI(s) {
+  const h = state.cm / 100, bmi = state.kg / (h * h);
+  const male = state.sex, cl = classify(bmi, state.age, male);
+  document.documentElement.style.setProperty('--cls', cl.c);
+  $('kgBig').textContent = fmt(state.kg, state.kg < 100 ? 1 : 0);
+  $('bmiBig').textContent = fmt(bmi, 1);
+  $('clsBig').textContent = cl.name + (state.age >= 18 && bmi >= 50 ? ' · super obesity' : '');
+  // healthy range
+  const lo = (state.age >= 18 ? 18.5 : state.age >= 2 ? iotf('OW', state.age, male) - 5.5 : 0) * h * h;
+  const hi = (state.age >= 18 ? 24.9 : state.age >= 2 ? iotf('OW', state.age, male) - 0.01 : 0) * h * h;
+  const over = state.kg - hi, under = lo - state.kg;
+  let head;
+  if (state.age < 2) head = 'Under age 2, BMI does not classify: the reference is the WHO weight-for-length curve';
+  else if (over > 0.5) head = `${cl.name}: ${fmt(over, 0)} kg above a healthy weight`;
+  else if (under > 0.5) head = `${cl.name}: ${fmt(under, 0)} kg below a healthy weight`;
+  else head = `${cl.name}: within the range for ${fmt(state.cm, 0)} cm`;
+  $('headline').textContent = head;
+  const flags = [];
+  if (state.age >= 18 && bmi < 13) flags.push('A BMI below 13 is usually incompatible with life without treatment.');
+  if (state.kg > 635) flags.push('Above the heaviest human ever recorded (~635 kg): extrapolated shape.');
+  if (s && s.clampLo) flags.push(`The skeleton and organs cannot shrink further: the model shows the anatomical minimum (${fmt(s.modelKg, 0)} kg).`);
+  if (s && s.clampHi) flags.push(`Model limit for this height: the shape corresponds to ~${fmt(s.modelKg, 0)} kg.`);
+  $('flag').textContent = flags.join(' ');
+  if (!s) return;
+  const waist = E.girth(coarse, E.waistRing) * s.k * 100, hip = E.girth(coarse, E.hipRing) * s.k * 100;
+  const fatKg = state.kg * s.bf / 100;
+  const whtr = waist / state.cm, whr = waist / hip;
+  const wLim = male ? [94, 102] : [80, 88];
+  const figs = [
+    ['BMI', fmt(bmi, 1), 'kg/m²', cl.kid && cl.ow ? `IOTF cut-offs at this age: ${fmt(cl.ow, 1)} and ${fmt(cl.ob, 1)}` : 'Weight ÷ height²'],
+    ['Body fat', fmt(s.bf, 0), '%', `${fmt(fatKg, 1)} kg fat · ${fmt(state.kg - fatKg, 1)} kg lean`],
+    ['Waist on the model', fmt(waist, 0), 'cm', state.age >= 18 ? (waist >= wLim[1] ? 'Substantially increased risk' : waist >= wLim[0] ? 'Increased risk' : 'Below the risk cut-off') + ` (${wLim[0]}/${wLim[1]} cm)` : 'At navel height'],
+    ['Waist ÷ height', fmt(whtr, 2), '', whtr >= 0.6 ? 'Well above 0.5' : whtr >= 0.5 ? 'Above 0.5: at risk' : 'Below 0.5'],
+    ['Hip on the model', fmt(hip, 0), 'cm', `Waist ÷ hip ${fmt(whr, 2)} (cut-off ${male ? '0.90' : '0.85'})`],
+    ['Healthy weight', state.age < 2 ? '—' : `${fmt(lo, 0)}–${fmt(hi, 0)}`, state.age < 2 ? '' : 'kg', state.age < 18 ? 'Below the IOTF overweight cut-off' : `BMI 18.5 to 24.9 at ${fmt(state.cm, 0)} cm`],
+    ['Comorbidity risk', risk(bmi, waist, male, state.age), '', 'WHO/NIH table (BMI × waist)'],
+    ['Body volume', fmt(s.VL, 0), 'L', `Density ${fmt(s.rho, 3)} kg/L (Siri)`],
+  ];
+  $('figs').innerHTML = figs.map(([k, v, u, n]) => `<div class="fig"><div class="k">${k}</div><div class="v">${v}<small>${u}</small></div><div class="n">${n}</div></div>`).join('');
+  $('lead').textContent = `${male ? 'Male' : 'Female'}, ${state.age} ${state.age === 1 ? 'year' : 'years'} old, ${fmt(state.cm, 0)} cm and ${fmt(state.kg, 1)} kg. Values are estimated with population formulas; the 3D shape is fitted so that the body volume, at the estimated density, adds up to this weight.`;
+  const pos = clamp((bmi - 15) / 45, 0, 1) * 100;
+  $('mk').style.left = pos + '%';
+}
+
+function renderScale() {
+  const segs = [[15, 18.5, '#3b8fd0', 'Under'], [18.5, 25, '#2e9e6a', 'Healthy'], [25, 30, '#c99a12', 'Overweight'], [30, 35, '#e07a24', 'Ob. I'], [35, 40, '#d44a2a', 'Ob. II'], [40, 60, '#a3192b', 'Obesity III']];
+  $('scaleBar').insertAdjacentHTML('afterbegin', segs.map(([a, b, c, n]) => `<div style="width:${(b - a) / 45 * 100}%;background:${c}" title="${n}">${(b - a) >= 5 ? n : ''}</div>`).join(''));
+}
+
+function renderTrack() {
+  const h = state.cm / 100, stops = [];
+  const zones = [[18.5, '#3b8fd0'], [25, '#2e9e6a'], [30, '#c99a12'], [35, '#e07a24'], [40, '#d44a2a'], [Infinity, '#a3192b']];
+  let prev = 0;
+  for (const [b, c] of zones) {
+    const kg = Math.min(1000, b * h * h);
+    const u = clamp(uFromKg(Math.max(20, kg)) / 10, 0, 100);
+    stops.push(`${c} ${prev}%`, `${c} ${u}%`); prev = u;
+    if (u >= 100) break;
+  }
+  $('weight').style.setProperty('--trk', `linear-gradient(90deg,${stops.join(',')})`);
+}
+function renderTicks() {
+  $('ticks').innerHTML = [20, 50, 100, 200, 500, 1000].map(k => `<span style="left:${uFromKg(k) / 10}%">${k}</span>`).join('');
+}
+
+function syncInputs() {
+  $('weight').value = Math.round(uFromKg(state.kg));
+  if (document.activeElement !== $('weightNum')) $('weightNum').value = String(Math.round(state.kg * 10) / 10);
+  $('age').value = state.age; $('ageOut').textContent = state.age + (state.age === 1 ? ' year' : ' years');
+  $('height').value = state.cm; $('heightOut').textContent = state.cm + ' cm';
+  $('autoH').checked = state.autoH;
+  $('sexF').setAttribute('aria-pressed', String(!state.sex)); $('sexM').setAttribute('aria-pressed', String(!!state.sex));
+  $('ghost').checked = state.ghost; $('under').checked = covered(); $('under').disabled = state.age < 18; $('spin').checked = state.spin;
+  $('underNote').hidden = state.age >= 18;
+  [...$('tones').children].forEach((b, i) => b.setAttribute('aria-pressed', String(i === state.tone)));
+  renderTrack();
+}
+
+$('tones').innerHTML = TONES.map(([n, c], i) => `<button style="background:${c}" aria-label="${n} skin" aria-pressed="false" data-i="${i}"></button>`).join('');
+renderScale(); renderTicks();
+
+const setKg = (kg) => { state.kg = clamp(Math.round(kg * 10) / 10, 20, 1000); syncInputs(); update(); snap(); };
+$('weight').addEventListener('input', (e) => setKg(kgFromU(+e.target.value)));
+$('weightNum').addEventListener('change', (e) => { const v = parseFloat(String(e.target.value).replace(',', '.')); if (isFinite(v)) setKg(v); else syncInputs(); });
+$('minus').addEventListener('click', () => setKg(state.kg - 0.5));
+$('plus').addEventListener('click', () => setKg(state.kg + 0.5));
+function bodyChanged(full) {
+  if (state.autoH) state.cm = typicalHeight(state.age, state.sex);
+  syncInputs();
+  if (E && full) { clothField(); rebuildIndex(); }
+  clearTimeout(colorTimer);
+  if (E) colorTimer = setTimeout(() => buildColors(coarse, lastSolve ? lastSolve.T : 0), full ? 0 : 120);
+  update(); snap();
+}
+$('age').addEventListener('input', (e) => { state.age = +e.target.value; bodyChanged(false); });
+$('height').addEventListener('input', (e) => { state.cm = +e.target.value; state.autoH = false; syncInputs(); update(); snap(); });
+$('autoH').addEventListener('change', (e) => { state.autoH = e.target.checked; bodyChanged(false); });
+$('sexF').addEventListener('click', () => { state.sex = 0; bodyChanged(true); });
+$('sexM').addEventListener('click', () => { state.sex = 1; bodyChanged(true); });
+$('tones').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; state.tone = +b.dataset.i; syncInputs(); if (E) buildColors(coarse, lastSolve ? lastSolve.T : 0); snap(); });
+$('ghost').addEventListener('change', (e) => { state.ghost = e.target.checked; ghostKey = ''; update(); snap(); });
+$('under').addEventListener('change', (e) => { state.under = e.target.checked; if (E) rebuildIndex(); snap(); });
+$('spin').addEventListener('change', (e) => { state.spin = e.target.checked; snap(); });
+
+const VIEWS = { vFront: 0, vThree: Math.PI / 4.5, vSide: Math.PI / 2, vBack: Math.PI };
+for (const [id, az] of Object.entries(VIEWS)) {
+  $(id).addEventListener('click', () => {
+    stage.querySelectorAll('#views button').forEach(b => b.setAttribute('aria-pressed', String(b.id === id)));
+    userZoomed = false; state.spin = false; $('spin').checked = false;
+    const t = controls.target, d = camera.position.distanceTo(t);
+    camera.position.set(t.x + Math.sin(az) * d, t.y + d * 0.08, t.z + Math.cos(az) * d);
+    frame(true);
+  });
+}
+
+// ---------------- history ----------------
+let rows = [], dbCol = null;
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const esc = (v) => String(v).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+function loadLocal() { try { rows = JSON.parse(localStorage.getItem('fatio.measurements') || '[]'); } catch { rows = []; } }
+function saveLocal() { try { localStorage.setItem('fatio.measurements', JSON.stringify(rows)); } catch {} }
+function renderLog() {
+  const sorted = [...rows].filter(r => r && isFinite(+r.kg)).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  $('log').innerHTML = sorted.length ? sorted.map(r => {
+    const h = (+r.cm) / 100, bmi = (+r.kg) / (h * h);
+    const [y, mo, d] = String(r.date).split('-');
+    return `<li><button class="row" data-id="${esc(r.id)}"><span class="w">${esc(fmt(+r.kg, 1))} kg</span> · BMI ${esc(fmt(bmi, 1))}<div class="d">${esc(`${y}-${mo}-${d}`)} · ${esc(r.age)} years · ${esc(r.cm)} cm</div></button><span></span><button class="del" aria-label="Delete measurement" data-del="${esc(r.id)}">×</button></li>`;
+  }).join('') : '<li class="empty">No measurements yet. Set the weight and press “Log today\'s measurement”.</li>';
+  drawChart(sorted.slice().reverse());
+}
+function drawChart(list) {
+  const svg = $('chart'), W = svg.clientWidth || 600, H = 240, pad = [40, 16, 28, 12];
+  const ink = getComputedStyle(document.body).color;
+  if (list.length < 2) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="${ink}" opacity=".6" font-size="14">The chart appears once there are two measurements.</text>`; return; }
+  const ks = list.map(r => +r.kg), h = state.cm / 100;
+  const healthy = 24.9 * h * h, ob = 30 * h * h;
+  const lo = Math.min(...ks, healthy) * 0.95, hi = Math.max(...ks, ob) * 1.03;
+  const t0 = Date.parse(list[0].date), t1 = Date.parse(list[list.length - 1].date) || t0 + 1;
+  const X = (r) => pad[0] + (Date.parse(r.date) - t0) / Math.max(1, t1 - t0) * (W - pad[0] - pad[1]);
+  const Y = (kg) => pad[3] + (1 - (kg - lo) / (hi - lo)) * (H - pad[2] - pad[3]);
+  const line = list.map((r, i) => `${i ? 'L' : 'M'}${X(r).toFixed(1)},${Y(+r.kg).toFixed(1)}`).join('');
+  svg.innerHTML = `
+    <rect x="${pad[0]}" y="${Y(healthy)}" width="${W - pad[0] - pad[1]}" height="${Math.max(0, Y(lo) - Y(healthy))}" fill="#2e9e6a" opacity=".12"/>
+    <line x1="${pad[0]}" x2="${W - pad[1]}" y1="${Y(ob)}" y2="${Y(ob)}" stroke="#d44a2a" stroke-dasharray="4 4"/>
+    <text x="${W - pad[1]}" y="${Y(ob) - 5}" text-anchor="end" font-size="13" fill="#d44a2a">BMI 30 · ${fmt(ob, 0)} kg</text>
+    <text x="${W - pad[1]}" y="${Y(healthy) + 16}" text-anchor="end" font-size="13" fill="#2e9e6a">Healthy up to ${fmt(healthy, 0)} kg</text>
+    <path d="${line}" fill="none" stroke="${ink}" stroke-width="2.5"/>
+    ${list.map(r => `<circle cx="${X(r)}" cy="${Y(+r.kg)}" r="4.5" fill="${ink}"/>`).join('')}
+    <text x="${pad[0] - 6}" y="${Y(ks[0]) + 4}" text-anchor="end" font-size="13" fill="${ink}">${esc(fmt(ks[0], 0))}</text>
+    <text x="${pad[0]}" y="${H - 8}" font-size="13" fill="${ink}" opacity=".7">${esc(list[0].date)}</text>
+    <text x="${W - pad[1]}" y="${H - 8}" text-anchor="end" font-size="13" fill="${ink}" opacity=".7">${esc(list[list.length - 1].date)}</text>`;
+}
+const chartRO = new ResizeObserver(() => renderLog()); chartRO.observe($('chart'));
+$('save').addEventListener('click', async () => {
+  const r = { id: today(), date: today(), kg: state.kg, age: state.age, cm: state.cm, sex: state.sex, at: Date.now() };
+  rows = rows.filter(x => x.id !== r.id).concat(r); renderLog();
+  if (dbCol) { try { await dbCol.doc(r.id).set(r); } catch (e) { $('store').textContent = 'Could not save to the cloud right now; kept in this browser only.'; saveLocal(); } }
+  else saveLocal();
+});
+$('log').addEventListener('click', async (e) => {
+  const del = e.target.closest('[data-del]'), row = e.target.closest('[data-id]');
+  if (del) {
+    const id = del.dataset.del; rows = rows.filter(x => x.id !== id); renderLog();
+    if (dbCol) { try { await dbCol.doc(id).delete(); } catch {} } else saveLocal();
+  } else if (row) {
+    const r = rows.find(x => x.id === row.dataset.id); if (!r) return;
+    Object.assign(state, { kg: +r.kg, age: +r.age, cm: +r.cm, sex: +r.sex ? 1 : 0, autoH: false });
+    bodyChanged(true); stage.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth' });
+  }
+});
+loadLocal(); renderLog();
+$('store').textContent = 'Measurements are saved in this browser only.';
+// When hosted as a Claude artifact, measurements sync to the signed-in user's account.
+(async () => {
+  try {
+    const [db, user] = await Promise.all([window.claude?.use?.('db'), window.claude?.use?.('user')]);
+    const id = db && user ? await user.id() : null;
+    if (!id) return;
+    dbCol = db.collection('data/users/' + id);
+    const timer = setTimeout(() => { $('store').textContent = 'Your account has not answered yet; showing what is in this browser.'; }, 10000);
+    dbCol.onSnapshot((snap) => {
+      if (!snap.metadata.fromCache) clearTimeout(timer);
+      rows = snap.docs.map(d => ({ ...d.data(), id: d.id }));
+      $('store').textContent = 'Measurements are saved to your account, visible only to you.';
+      renderLog();
+    }, () => { clearTimeout(timer); dbCol = null; $('store').textContent = 'Measurements are saved in this browser only.'; });
+  } catch {}
+})();
+
+// ---------------- state kept across reloads ----------------
+let snapTimer = 0;
+function snap() { clearTimeout(snapTimer); snapTimer = setTimeout(() => { try { localStorage.setItem('fatio.state', JSON.stringify(state)); } catch {} }, 300); }
+window.claude?.hot?.snapshot?.(() => ({ ...state }));
+function restore(d) {
+  if (!d || typeof d !== 'object') return;
+  for (const k of Object.keys(state)) if (k in d && typeof d[k] === typeof state[k]) state[k] = d[k];
+  state.kg = clamp(state.kg, 20, 1000); state.age = clamp(Math.round(state.age), 1, 90); state.cm = clamp(Math.round(state.cm), 60, 220);
+  state.tone = clamp(state.tone | 0, 0, TONES.length - 1); state.sex = state.sex ? 1 : 0;
+}
+try { restore(JSON.parse(localStorage.getItem('fatio.state') || 'null')); } catch {}
+if (window.claude?.hot?.ready) window.claude.hot.ready((d) => { restore(d); syncInputs(); bodyChanged(true); });
+syncInputs(); renderUI(null);
+
+// ---------------- render loop ----------------
+function resize() {
+  const cv = renderer.domElement, w = cv.clientWidth, h = cv.clientHeight;
+  if (!w || !h) return;
+  renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+  if (geo) frame(false);
+}
+const stageRO = new ResizeObserver(resize); stageRO.observe(renderer.domElement);
+camera.position.set(0, 1.0, 6); controls.target.set(0, 0.9, 0);
+renderer.setAnimationLoop(() => {
+  if (camAnim) {
+    camAnim.t = Math.min(1, camAnim.t + (reduce ? 1 : 0.08));
+    const e = 1 - (1 - camAnim.t) ** 3;
+    camera.position.lerpVectors(camAnim.from, camAnim.to, e);
+    controls.target.lerpVectors(camAnim.tf, camAnim.tt, e);
+    if (camAnim.t >= 1) camAnim = null;
+  }
+  if (state.spin && !reduce) {
+    const t = controls.target, v = camera.position.clone().sub(t);
+    v.applyAxisAngle(new THREE.Vector3(0, 1, 0), 0.006); camera.position.copy(t).add(v);
+  }
+  controls.update();
+  renderer.render(scene, camera);
+});
+
+// ---------------- loading ----------------
+loadModel('assets/model.json', (got, total) => {
+  $('loadBar').style.width = (total ? got / total * 100 : Math.min(97, got / 27230)) + '%';
+  $('loadTxt').textContent = `Loading the 3D body… ${(got / 1048576).toFixed(1)} MB`;
+}).then((m) => {
+  $('loadTxt').textContent = 'Building the mesh…';
+  return new Promise(r => setTimeout(() => r(m), 30));
+}).then((m) => {
+  E = new BodyEngine(m);
+  SD = buildSubdivision(m.nv, [m.quads.body, m.quads.genital], [m.uv.body, m.uv.genital]);
+  RD = SD.render;
+  coarse = new Float32Array(m.nv * 3);
+  fine = new Float32Array(SD.n * 3); fineN = new Float32Array(SD.n * 3);
+  rPos = new Float32Array(RD.n * 3); rNor = new Float32Array(RD.n * 3);
+  fineRest = new Float32Array(SD.n * 3); SD.apply(m.base, fineRest);
+  const rRest = new Float32Array(RD.n * 3); SD.gather(fineRest, rRest, 3);
+  const cellC = new Float32Array(m.nv); for (let i = 0; i < m.nv; i++) cellC[i] = E.cellW[i];
+  const cellF = new Float32Array(SD.n); SD.apply1(cellC, cellF);
+  const cell = new Float32Array(RD.n); SD.gather(cellF, cell, 1);
+  geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(rPos, 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('normal', new THREE.BufferAttribute(rNor, 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('uv', new THREE.BufferAttribute(RD.uv, 2));
+  geo.setAttribute('rest', new THREE.BufferAttribute(rRest, 3));
+  geo.setAttribute('cell', new THREE.BufferAttribute(cell, 1));
+  geo.setAttribute('fx', new THREE.BufferAttribute(new Float32Array(RD.n * 2), 2));
+  mesh = new THREE.Mesh(geo, skin);
+  mesh.castShadow = true; mesh.receiveShadow = true; mesh.frustumCulled = false;
+  // hair, eyebrows, eyelashes and eyes (MakeHuman CC0 proxies), refitted to the shape on every update
+  const pmat = { hairM: hairMats.short02, hairF: hairMats.ponytail01, brows: hairMats.brows, lashes: hairMats.lashes, eyes: eyeMat };
+  for (const [k, p] of Object.entries(m.proxies)) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(p.nr * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('uv', new THREE.BufferAttribute(p.uv, 2));
+    g.setIndex(new THREE.BufferAttribute(Uint32Array.from(p.idx), 1));
+    const me = new THREE.Mesh(g, pmat[k]);
+    me.castShadow = k !== 'lashes'; me.receiveShadow = true; me.frustumCulled = false;
+    proxies[k] = { p, geo: g, mesh: me, tmp: new Float32Array(p.n * 3) };
+    scene.add(me);
+  }
+  ghostGeo = new THREE.BufferGeometry();
+  ghostGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SD.n * 3), 3));
+  ghost = new THREE.Mesh(ghostGeo, ghostMat); ghost.renderOrder = 10; ghost.frustumCulled = false; ghost.visible = false;
+  scene.add(mesh, ghost);
+  clothField(); rebuildIndex();
+  apply(); buildColors(coarse, lastSolve.T); frame(true);
+  fetch('assets/textures/textures.json').then(r => r.json()).then((j) => {
+    manifest = j; refreshSkinTexture(); applyHairColors();
+    loadTex(j.hair.short02.file).then(t => { hairMats.short02.map = t; hairMats.short02.visible = true; hairMats.short02.needsUpdate = true; });
+    loadTex('assets/textures/hair-short-normal.webp', false).then(t => { hairMats.short02.normalMap = t; hairMats.short02.needsUpdate = true; });
+    loadTex(j.hair.ponytail01.file).then(t => { hairMats.ponytail01.map = t; hairMats.ponytail01.visible = true; hairMats.ponytail01.needsUpdate = true; });
+    loadTex(j.hair.brows.file).then(t => { hairMats.brows.map = t; hairMats.brows.visible = true; hairMats.brows.needsUpdate = true; });
+    loadTex(j.hair.lashes.file).then(t => { hairMats.lashes.map = t; hairMats.lashes.visible = true; hairMats.lashes.needsUpdate = true; });
+    loadTex('assets/textures/eye.webp').then(t => { eyeMat.map = t; eyeMat.needsUpdate = true; });
+  }).catch((e) => console.warn('texturas', e));
+  camera.position.copy(camAnim.to); controls.target.copy(camAnim.tt); camAnim = null;
+  $('load').remove();
+  window.__fatio = { state, set(o) { Object.assign(state, o); bodyChanged(true); apply(); frame(true); if (camAnim) { camera.position.copy(camAnim.to); controls.target.copy(camAnim.tt); camAnim = null; } }, E, info: () => lastSolve, camera, controls };
+}).catch((err) => {
+  $('loadTxt').textContent = 'Could not load the 3D model: ' + err.message;
+  console.error(err);
+});
+}
