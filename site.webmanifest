@@ -1,0 +1,13 @@
+{
+  "name": "fat.io",
+  "short_name": "fat.io",
+  "description": "A realistic 3D human body whose weight you can change from 20 to 1000 kg.",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#3a7fc1",
+  "icons": [
+    { "src": "assets/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "assets/icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

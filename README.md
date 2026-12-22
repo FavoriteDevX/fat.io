@@ -4,7 +4,7 @@ A scientific simulator that lets you see, and change, the weight of a realistic 
 
 Drag a slider from **20 kg to 1000 kg** and the body gains or loses fat region by region, with the shape solved so that its volume, at an estimated body density, weighs exactly what the slider says. Age, height, sex and skin tone are adjustable, and the model can be rotated and zoomed with the mouse.
 
-![fat.io showing a 190 kg man](docs/screenshot.jpg)
+![fat.io showing a 190 kg man with the abdomen card open](docs/screenshot.jpg)
 
 ## Features
 
@@ -12,10 +12,14 @@ Drag a slider from **20 kg to 1000 kg** and the body gains or loses fat region b
 - **Photographic skin.** CC0 MakeHuman skin textures for young, middle-aged and older bodies, light and dark, tinted to four tones; procedural pores, cellulite, stretch marks and lymphedema skin relief on top.
 - **Hair, eyebrows, eyelashes and eyes** that are refitted to the head on every change, and grey with age.
 - **Weight is volume.** BMI → body-fat % (Deurenberg) → body density (Siri, two-compartment) → required volume. A per-sex, per-age table of volume against a fat parameter is built on the fly and inverted, so the model's mass stays within about 1% of the requested weight.
-- **Sex-specific fat distribution.** Android (abdomen, flanks, chest) and gynoid (hips, thighs, buttocks, breasts) patterns, with a fat layer and gravitational sag beyond typical obesity.
+- **Click any body part** for a short card: what that part is, how weight affects it, and live numbers for the current body (estimated fat under the skin at that point, waist, hip, neck, knee load per step). Cards work at every age.
+- **Sex- and age-specific fat distribution.** Android (abdomen, flanks, chest) and gynoid (hips, thighs, buttocks, breasts) patterns in adults. Children and adolescents follow a paediatric pattern: excess fat spreads more evenly under the skin (thighs, buttocks, upper arms, chest, cheeks) instead of the adult male belly-first shape, and their tissue sags less.
+- **Natural posture.** Relaxed elbows, and arms that move away from the body only as far as needed so they never pass into the trunk.
+- **Adult anatomy.** Procedural external genitalia anchored to the body (average dimensions from Veale et al., 2015), pubic hair as individual strands, genital pigmentation, and the "buried penis" effect of a thick suprapubic fat pad in severe obesity.
 - **Extreme obesity, as described in clinical literature.** Abdominal apron (pannus) down to the knees at the highest grades, "double belly", back and flank rolls, double chin and nape roll, column-shaped legs with an ankle cuff (lymphedema), medial thigh and knee fat pads, stretch marks, acanthosis nigricans, intertrigo in deep folds and stasis darkening on the lower legs.
 - **Thinness too.** Below average weight the body follows MakeHuman's minimum-weight targets, down to an anatomical minimum where the skeleton and organs cannot shrink further.
 - **Metrics.** BMI and WHO class (IOTF cut-offs under 18), body-fat %, fat and lean mass, waist and hip measured on the mesh, waist-to-height and waist-to-hip ratios, healthy-weight range, WHO/NIH comorbidity risk and body volume.
+- **Skin shading** with an approximation of subsurface scattering (light wraps into the shadow side, red furthest) and natural redness on knees, elbows, cheeks, nose, ears, hands and feet.
 - **Healthy-weight silhouette** overlay, front, ¾, side and back views, light and dark themes that follow the system setting, mobile layout.
 - **Measurement history** with a chart, kept in the browser's `localStorage`.
 
@@ -35,8 +39,11 @@ three.js 0.170 is loaded from the jsDelivr CDN through an import map, and the fo
 
 ```
 index.html                 page, styles and import map
-app.js                     scene, materials, UI, metrics and history
-body.js                    body engine: morphs, fat layer, folds, subdivision, proxy fitting, physiology
+app.js                     scene, materials, UI, metrics, body-part picking and history
+body.js                    body engine: morphs, fat layer, folds, posture, subdivision, proxy fitting, physiology
+anatomy.js                 adult external genitalia and pubic hair
+parts.js                   body-part regions and the text of the cards
+assets/icons/, favicon.ico icons, with site.webmanifest
 assets/model.json          packed mesh, morph targets, region fields, UVs and proxies (base64)
 assets/textures/           WebP skin, hair, eyebrow, eyelash and eye textures + textures.json
 tools/preprocess.py        builds assets/model.json from the MakeHuman data
@@ -48,7 +55,7 @@ docs/screenshot.jpg        image used in this README
 
 1. **Physiology.** Body fat comes from BMI, age and sex with the Deurenberg equations (adult and child versions), softly saturating near 72%. Density follows Siri's two-compartment model (fat 0.9007 g/cm³, lean 1.100 g/cm³). Residual lung air is added to get the body volume.
 2. **Shape search.** `BodyEngine.buildTable` evaluates the body over a range of a single fat parameter `f` (negative = thinner than MakeHuman's minimum, 0–1 = MakeHuman's range, above 1 = extrapolated excess) and records the mesh volume. The requested volume, scaled to the chosen height, is then inverted from that table.
-3. **Deformation.** For a given `f`, `BodyEngine.evaluate` blends the macro targets (sex × age × weight), adds regional measurement targets, rotates the arms and legs outward as the torso and limbs thicken, and then displaces a fat layer along smoothed normals. The layer's thickness is weighted per region (android vs gynoid), sags under gravity, is Laplacian-smoothed, and finally receives the skin folds of severe obesity.
+3. **Deformation.** For a given `f`, `BodyEngine.evaluate` blends the macro targets (sex × age × weight), adds regional measurement targets and relaxes the elbows. It then displaces a fat layer along smoothed normals. The layer's thickness is proportional to body size, weighted per region (android, gynoid or paediatric), sags under gravity, is Laplacian-smoothed, and finally receives the skin folds of severe obesity. Beyond the thickness at which the folds stay clean, the remaining volume is added as a horizontal inflation that keeps the head, hands and feet at their size. Last, each arm is abducted just enough to clear the outer envelope of the trunk and thighs.
 4. **Rendering.** The coarse mesh is subdivided once with a precomputed sparse Catmull–Clark matrix, split along texture seams, and drawn with a physically based skin material in three.js. Per-vertex ambient occlusion comes from mesh concavity, and hair, eyebrows, eyelashes and eyes are fitted with MakeHuman's proxy method (three reference vertices plus a scaled offset).
 
 ## Rebuilding the assets
@@ -74,12 +81,14 @@ python3 tools/textures.py path/to/system_assets path/to/makehuman/data assets/te
 - Waist and hip are measured on the mesh as convex-hull perimeters and may differ from a real tape by a few centimetres.
 - Body fat and density come from population formulas; individuals vary.
 - All bodies share one base mesh and texture set, so faces and proportions are generic.
-- Known artefacts: above roughly 500 kg the lumbar roll forms a ledge that is too straight, and the neck of very heavy bodies looks like a ring.
+- It is not a photograph of a real person and cannot be identical to one: the body is a statistical mesh shaped by rules, not a 3D scan. Genitals and pubic hair are procedural approximations.
+- "Fat under the skin" on the cards is an estimate from body fat %, region and the model's fat layer, not a measurement.
+- Known artefacts: above roughly 500 kg the lumbar roll forms a ledge that is too straight, and the neck of very heavy bodies looks like a ring. Bodies that cannot exist (for example a small child at several hundred kilos) are widened to reach the requested mass.
 - Tested in Chromium with software WebGL; performance on phones has not been measured.
 
 ## Content policy
 
-Adults can be shown without clothes, because body shape is the point of the tool. Anyone under 18 is always shown in underwear (girls with a top), and the underwear toggle cannot be switched off for them.
+Adults can be shown without clothes, because body shape is the point of the tool. Anyone under 18 is always shown in underwear (girls with a top), the underwear toggle cannot be switched off for them, and no genital anatomy or pubic hair is ever built for them. Body-part cards work at every age; for minors the pelvic region is described only as "Pelvis and hips".
 
 ## References
 
@@ -88,9 +97,13 @@ Adults can be shown without clothes, because body shape is the point of the tool
 - Deurenberg P, Weststrate JA, Seidell JC. *Body mass index as a measure of body fatness.* Br J Nutr 1991.
 - Siri WE. *Body composition from fluid spaces and density.* 1961.
 - NIH/NHLBI. *Clinical Guidelines on the Identification, Evaluation, and Treatment of Overweight and Obesity in Adults* (BMI × waist risk table).
+- Veale D, Miles S, Bramley S, Muir G, Hodsoll J. *Am I normal? A systematic review and construction of nomograms for flaccid and erect penis length and circumference in up to 15 521 men.* BJU Int 2015.
+- Messier SP, Gutekunst DJ, Davis C, DeVita P. *Weight loss reduces knee-joint loads in overweight and obese older adults with knee osteoarthritis.* Arthritis Rheum 2005 (about 4 units of knee load per unit of body weight).
+- Chung F et al. *STOP-Bang questionnaire* (neck circumference > 40 cm as a sleep-apnoea screening sign).
 
 ## Credits
 
 - Base mesh, morph targets, skeleton weights, skin, hair, eyebrow, eyelash and eye assets: [MakeHuman](http://www.makehumancommunity.org/), released under **CC0 1.0**.
 - 3D rendering: [three.js](https://threejs.org/) (MIT), loaded from a CDN.
 - Fonts: Inter and Space Grotesk (SIL Open Font License), from Google Fonts.
+- Icon: supplied by the project owner.

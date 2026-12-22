@@ -85,11 +85,15 @@ function ageVals(a) {
 const FAT = {
   male:   { abdomen: 1.0, pelvis: 0.82, chest: 0.62, breast: 0.8, neck: 0.55, upperarm: 0.55, forearm: 0.3, hand: 0.08, thigh: 0.62, shin: 0.36, foot: 0.06, head: 0.07 },
   female: { abdomen: 0.85, pelvis: 1.0, chest: 0.5, breast: 1.0, neck: 0.45, upperarm: 0.66, forearm: 0.32, hand: 0.08, thigh: 0.88, shin: 0.46, foot: 0.06, head: 0.07 },
+  // before and during puberty fat is laid down more evenly under the skin: chest (pseudo-gynaecomastia in boys),
+  // thighs, buttocks, upper arms and cheeks fill out together, instead of the adult male belly-first pattern
+  child:  { abdomen: 0.88, pelvis: 0.9, chest: 0.8, breast: 1.05, neck: 0.62, upperarm: 0.8, forearm: 0.48, hand: 0.1, thigh: 0.9, shin: 0.55, foot: 0.07, head: 0.1 },
 };
 
 export class BodyEngine {
   constructor(m) {
     this.m = m;
+    this.TMAX = 4.6;   // largest fat-layer thickness (dm) the folds and sag stay clean at
     const nv = m.nv, base = m.base;
     this.nv = nv;
     // groups
@@ -124,7 +128,7 @@ export class BodyEngine {
     const eL = cen('l-eye'), eR = cen('r-eye');
     const F = m.fields;
     // static per-vertex weights
-    this.phiM = new Float32Array(nv); this.phiF = new Float32Array(nv);
+    this.phiM = new Float32Array(nv); this.phiF = new Float32Array(nv); this.phiC = new Float32Array(nv);
     this.sagW = new Float32Array(nv); this.fwdW = new Float32Array(nv);
     this.cellW = new Float32Array(nv);
     const regs = Object.keys(FAT.male);
@@ -133,8 +137,9 @@ export class BodyEngine {
       if (!this.isBody[i]) continue;
       const x = base[i * 3], y = base[i * 3 + 1], z = base[i * 3 + 2];
       const nz = rn[i * 3 + 2], ny = rn[i * 3 + 1];
-      let pm = 0, pf = 0;
-      for (const r of regs) { pm += F[r][i] * FAT.male[r]; pf += F[r][i] * FAT.female[r]; }
+      let pm = 0, pf = 0, pc = 0;
+      for (const r of regs) { pm += F[r][i] * FAT.male[r]; pf += F[r][i] * FAT.female[r]; pc += F[r][i] * FAT.child[r]; }
+      this.phiC[i] = pc;
       // face: protect eyes, nose and ears; cheek/double-chin fat comes from the targets
       const dEye = Math.min(Math.hypot(x - eL[0], y - eL[1], z - eL[2]), Math.hypot(x - eR[0], y - eR[1], z - eR[2]));
       const face = F.head[i];
@@ -154,17 +159,20 @@ export class BodyEngine {
       const flank = (F.abdomen[i] + F.pelvis[i]) * smooth(0.9, 1.8, Math.abs(x)) * 0.5;
       this.sagW[i] = belly * 0.9 + breast * 0.75 + butt * 0.35 + wing * 0.45 + flank * 0.3;
       this.fwdW[i] = belly * 0.55 + breast * 0.15;
-      this.cellW[i] = clamp(F.thigh[i] * smooth(-4.5, -1, y) + butt + F.pelvis[i] * back * 0.6 + belly * 0.4, 0, 1);
+      // cellulite: mostly the back and outer thighs and the buttocks, little on the front of the thigh
+      const sideBack = clamp(0.55 - nz + 0.5 * Math.abs(rn[i * 3]), 0, 1);
+      this.cellW[i] = clamp(F.thigh[i] * smooth(-4.5, -1, y) * (0.25 + 0.75 * sideBack) + butt + F.pelvis[i] * back * 0.6 + belly * 0.25, 0, 1);
     }
     // regional coefficients smoothed along the skin: gradual transitions between regions (no steps or flaps)
     {
       const a = new Float32Array(nv * 3);
-      for (let i = 0; i < nv; i++) { a[i * 3] = this.phiM[i]; a[i * 3 + 1] = this.phiF[i]; }
+      for (let i = 0; i < nv; i++) { a[i * 3] = this.phiM[i]; a[i * 3 + 1] = this.phiF[i]; a[i * 3 + 2] = this.phiC[i]; }
       this.smoothDisp(a, 40);
       for (let i = 0; i < nv; i++) {
         if (!this.isBody[i]) continue;
         this.phiM[i] = a[i * 3] * keepA[i] + jowlA[i] * 0.42;
         this.phiF[i] = a[i * 3 + 1] * keepA[i] + jowlA[i] * 0.38;
+        this.phiC[i] = a[i * 3 + 2] * keepA[i] + jowlA[i] * 0.5;   // children: round, full cheeks
       }
     }
     // ---- skin folds of severe obesity (in rest coordinates; depth grows with local fat) ----
@@ -229,6 +237,94 @@ export class BodyEngine {
     this.hipRing = this.ring(-0.4, 0.12);
     this.tmpN = new Float32Array(nv * 3);
     this.tmpN2 = new Float32Array(nv * 3);
+    // arm posing: forearm+hand weights per side, hand vertices, and sample points for the trunk collision test
+    this.foreW = [new Float32Array(nv), new Float32Array(nv)];
+    this.handIdx = [[], []]; this.armSamples = [[], []]; this.obstacle = [];
+    for (let i = 0; i < nv; i++) {
+      if (!this.isBody[i]) continue;
+      const side = base[i * 3] > 0 ? 0 : 1, arm = side ? F.armR[i] : F.armL[i];
+      this.foreW[side][i] = Math.min(1, F.forearm[i] + F.hand[i]) * arm;
+      if (F.hand[i] > 0.6 && arm > 0.9) this.handIdx[side].push(i);
+      if (arm > 0.95 && F.forearm[i] + F.hand[i] > 0.5 && (i % 3 === 0)) {
+        // allowed overlap (dm): the soft forearm may press a little on the trunk, the hand may not
+        this.armSamples[side].push(i, 0.1 * F.forearm[i]);
+      }
+      if (F.armL[i] + F.armR[i] < 0.02 && F.head[i] < 0.5 && (i % 2 === 0)) this.obstacle.push(i);
+    }
+    this.envR = new Float32Array(160 * 48);
+    // anchors for the external genitalia (rest coordinates, dm): penile root on the pubis, scrotal neck below it
+    this.pubicIdx = []; this.scrotIdx = []; this.monsIdx = [];
+    for (let i = 0; i < nv; i++) {
+      if (!this.isBody[i]) continue;
+      const x = base[i * 3], y = base[i * 3 + 1], z = base[i * 3 + 2];
+      if (Math.abs(x) < 0.2 && y > -0.18 && y < 0.12 && z > 1.0) this.pubicIdx.push(i);
+      if (Math.abs(x) < 0.22 && y < -0.3 && y > -0.48 && z > 0.55 && z < 0.95) this.scrotIdx.push(i);
+      if (Math.abs(x) < 0.45 && y > -0.05 && y < 0.75 && z > 1.0) this.monsIdx.push(i);
+    }
+  }
+
+  // rotation in the y-z plane (sagittal) about c, weighted per vertex
+  rotateX(P, w, c, ang) {
+    if (!ang) return;
+    const cs = Math.cos(ang), sn = Math.sin(ang);
+    for (let i = 0; i < this.nv; i++) {
+      const wi = w[i]; if (!wi) continue;
+      const y = P[i * 3 + 1] - c[1], z = P[i * 3 + 2] - c[2];
+      const ry = cs * y - sn * z, rz = sn * y + cs * z;
+      P[i * 3 + 1] += (ry - y) * wi; P[i * 3 + 2] += (rz - z) * wi;
+    }
+  }
+
+  // relaxed standing: the base mesh holds the forearms ~45° forward; bring them to ~12° so the hands hang by the thighs
+  relaxElbows(P) {
+    for (const side of [0, 1]) {
+      const c = this.jointCenter(P, side ? 'r-elbow' : 'l-elbow');
+      let y = 0, z = 0; const H = this.handIdx[side];
+      for (const i of H) { y += P[i * 3 + 1]; z += P[i * 3 + 2]; }
+      y = y / H.length - c[1]; z = z / H.length - c[2];
+      const cur = Math.atan2(z, -y), target = 0.21;
+      if (cur > target) this.rotateX(P, this.foreW[side], c, cur - target);
+    }
+  }
+
+  // Abduct each arm just enough that it does not pass into the trunk or thighs.
+  // The obstacle is the outer envelope of the non-arm body in polar bins around the trunk axis.
+  clearArms(P, maxTh = 0.7) {
+    const nv = this.nv, NB = 48, YB = 160, y0 = -9, dy = 0.1, env = this.envR;
+    env.fill(0);
+    let cz = 0; for (const i of this.obstacle) cz += P[i * 3 + 2]; cz /= this.obstacle.length;
+    for (const i of this.obstacle) {
+      const x = P[i * 3], z = P[i * 3 + 2] - cz, yb = Math.floor((P[i * 3 + 1] - y0) / dy);
+      if (yb < 0 || yb >= YB) continue;
+      const r = Math.hypot(x, z), ab = ((Math.floor((Math.atan2(z, x) + Math.PI) / (2 * Math.PI) * NB) % NB) + NB) % NB;
+      const k = yb * NB + ab; if (r > env[k]) env[k] = r;
+    }
+    const look = (x, y, z) => {
+      const yb = Math.floor((y - y0) / dy); if (yb < 1 || yb >= YB - 1) return 0;
+      const ab = ((Math.floor((Math.atan2(z - cz, x) + Math.PI) / (2 * Math.PI) * NB) % NB) + NB) % NB;
+      let r = 0;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const v = env[(yb + a) * NB + ((ab + b + NB) % NB)]; if (v > r) r = v; }
+      return r;
+    };
+    const out = [0, 0];
+    for (const side of [0, 1]) {
+      const c = this.jointCenter(P, side ? 'r-shoulder' : 'l-shoulder'), S = this.armSamples[side], sg = side ? -1 : 1;
+      let th = 0;
+      for (; th < Math.min(0.7, maxTh); th += 0.02) {
+        const cs = Math.cos(sg * th), sn = Math.sin(sg * th);
+        let bad = 0;
+        for (let k = 0; k < S.length; k += 2) {
+          const i = S[k], x = P[i * 3] - c[0], y = P[i * 3 + 1] - c[1];
+          const rx = cs * x - sn * y + c[0], ry = sn * x + cs * y + c[1], z = P[i * 3 + 2];
+          const r = Math.hypot(rx, z - cz), e = look(rx, ry, z);
+          if (e && r < e - S[k + 1]) { bad++; if (bad > 2) break; }
+        }
+        if (bad <= 2) break;
+      }
+      if (th > 0) this.rotateZ(P, side ? 'armR' : 'armL', c, sg * th);
+      out[side] = th;
+    }
+    return out;
   }
 
   ring(y0, tol) {
@@ -361,6 +457,11 @@ export class BodyEngine {
       }
     }
     const adult = A.young + A.old + A.child * 0.15;
+    const grown = clamp(adult / 0.6, 0, 1);            // 0 = child, 1 = adult body
+    const uC = 1 - grown;                              // weight of the paediatric fat pattern
+    let ylo = Infinity, yhi = -Infinity;
+    for (let i = 0; i < nv; i++) if (this.isBody[i]) { const y = out[i * 3 + 1]; if (y < ylo) ylo = y; if (y > yhi) yhi = y; }
+    const sz = clamp((yhi - ylo) / 17.0, 0.35, 1.1);
     const fem = 1 - G;
     // breasts (female): volume and ptosis follow fat and age
     if (fem && adult) {
@@ -388,31 +489,40 @@ export class BodyEngine {
     if (e > 0) {
       const ex = (c, k) => cap(e, c) * k;
       const male = G, female = fem;
-      this.addT(out, 'waist', ex(1.2, 0.75 + 0.3 * male));
-      this.addT(out, 'pregnant', ex(1.1, 0.55 + 0.35 * male));
-      this.addT(out, 'hips', ex(1.2, 0.55 + 0.45 * female));
-      this.addT(out, 'buttocks', ex(1.0, 0.5 + 0.5 * female));
-      this.addT(out, 'thigh', ex(1.2, 0.6 + 0.35 * female));
-      this.addT(out, 'upperlegfat', ex(1.0, 0.7));
-      this.addT(out, 'upperarm', ex(1.0, 0.65));
-      this.addT(out, 'upperarmfat', ex(1.0, 0.75));
-      this.addT(out, 'lowerarmfat', ex(1.0, 0.45));
-      this.addT(out, 'neck', ex(1.0, 0.6));
+      // children: much less of the forward "belly ball", more thighs, buttocks, arms, chest and neck
+      const kb = 0.2 + 0.8 * grown * grown, kp = 1 + 0.4 * uC;
+      this.addT(out, 'waist', ex(1.2, (0.75 + 0.3 * male) * (0.55 + 0.45 * grown)));
+      this.addT(out, 'pregnant', ex(1.1, (0.55 + 0.35 * male) * kb * kb));
+      this.addT(out, 'hips', ex(1.2, (0.55 + 0.45 * female) * kp));
+      this.addT(out, 'buttocks', ex(1.0, (0.5 + 0.5 * female) * kp));
+      this.addT(out, 'thigh', ex(1.2, (0.6 + 0.35 * female) * kp));
+      this.addT(out, 'upperlegfat', ex(1.0, 0.7 * kp));
+      this.addT(out, 'upperarm', ex(1.0, 0.65 * kp));
+      this.addT(out, 'upperarmfat', ex(1.0, 0.75 * kp));
+      this.addT(out, 'lowerarmfat', ex(1.0, 0.45 * kp));
+      this.addT(out, 'neck', ex(1.0, 0.6 * kp));
       this.addT(out, 'calf', ex(1.0, 0.45));
       this.addT(out, 'lowerlegfat', ex(1.0, 0.6));
       this.addT(out, 'knee', ex(1.0, 0.45));
       this.addT(out, 'ankle', ex(1.0, 0.35));
-      this.addT(out, 'bust', ex(1.0, 0.4));
+      this.addT(out, 'bust', ex(1.0, 0.4 * (1 + 0.6 * uC)));
       this.addT(out, 'underbust', ex(1.0, 0.45));
-      this.addT(out, 'torsodepth', ex(1.2, 0.35));
+      this.addT(out, 'torsodepth', ex(1.2, 0.35 * (0.6 + 0.4 * grown)));
       this.addT(out, 'hipwide', ex(1.0, 0.25 + 0.25 * female));
     }
     // fat layer (thickness in dm, growing without a ceiling) + posture
-    const T = e > 0.25 ? (e - 0.25) * 0.62 + 0.08 * (e - 0.25) ** 2 : lean ? -cap(lean, 1.6) * 0.2 : 0;
+    // children: the even layer starts right away (their excess is mostly subcutaneous all over), adults after e = 0.25
+    const e0 = 0.25 * grown, kT = 0.62 * (1 + 1.3 * uC);
+    const Traw = e > e0 ? (e - e0) * kT + 0.08 * (e - e0) ** 2 : lean ? -cap(lean, 1.6) * 0.2 : 0;
+    // Beyond TMAX the fat layer would fold through itself (the apron wraps around the body), which happens first
+    // on short bodies at extreme BMI. The rest of the volume is added as a horizontal inflation instead.
+    const tmax = this.TMAX * (0.62 + 0.38 * grown);    // children's shapes fold through themselves earlier
+    const T = Math.min(Traw, tmax), X = Math.max(0, Traw - tmax);
     // arms: relaxed posture (closer to the body) at low weights; torso and arm fat push them out
     const down = 0.42 * (1 - smooth(1.15, 2.9, f)) + 0.14 * (1 - smooth(1.5, 4.5, Math.max(0, T)));
     const arm = clamp(0.04 * cap(e, 1.5) + (0.05 + 0.04 * smooth(1.5, 4, T) + 0.045 * fem) * Math.max(0, T), 0, 1.0) - down;
     const leg = clamp(0.035 * cap(e, 2) + 0.012 * Math.max(0, T), 0, 0.16);
+    this.relaxElbows(out);
     if (arm) {
       this.rotateZ(out, 'armL', this.jointCenter(out, 'l-shoulder'), arm);
       this.rotateZ(out, 'armR', this.jointCenter(out, 'r-shoulder'), -arm);
@@ -421,23 +531,29 @@ export class BodyEngine {
       this.rotateZ(out, 'legL', this.jointCenter(out, 'l-upper-leg'), leg);
       this.rotateZ(out, 'legR', this.jointCenter(out, 'r-upper-leg'), -leg);
     }
+    let pubicT = 0;   // suprapubic fat-pad thickness (dm), drives the buried-penis effect
     if (T !== 0) {
       const n = this.tmpN, D = this.tmpN2, aT = Math.abs(T);
       this.vertexNormals(out, n); this.smoothVec(n, 5 + Math.min(10, Math.round(aT * 2)));
       const phi = G ? this.phiM : this.phiF, head = m.fields.head;
-      const sagK = 0.25 + 0.5 * smooth(0, 3.5, T);   // extreme grades: apron down to the knees (grade 5)
+      // children's tissue is firmer: less apron and fewer drops; adults: apron down to the knees at grade 5
+      const sagK = (0.25 + 0.5 * smooth(0, 3.5, T)) * (0.45 + 0.55 * clamp(adult, 0, 1));
       const phiS = G ? this.phiMs : this.phiFs, ly = 0.6 * smooth(1.2, 4.5, T), lymph = this.lymph;
       D.fill(0);
+      const isPub = this.isPubic || (this.isPubic = (() => { const a = new Uint8Array(nv); for (const i of this.monsIdx) a[i] = 1; return a; })());
+      let pubSum = 0, pubN = 0;
       for (let i = 0; i < nv; i++) {
         if (!this.isBody[i]) continue;
-        let t = T * (phi[i] + (T > 0 ? ly * lymph[i] : 0)); if (!t) continue;
+        let t = T * sz * (phi[i] * (1 - uC) + this.phiC[i] * uC + (T > 0 ? ly * lymph[i] : 0)); if (!t) continue;
         const ny = n[i * 3 + 1];
         if (t > 0) t *= 1 - 0.55 * Math.max(0, ny) * (1 - head[i]);  // fat does not pile upward
+        if (isPub[i]) { pubSum += t; pubN++; }
         const sg = t > 0 ? sagK : 0;
         D[i * 3] = n[i * 3] * t;
         D[i * 3 + 1] = ny * t - t * this.sagW[i] * sg;
         D[i * 3 + 2] = n[i * 3 + 2] * t + t * this.fwdW[i] * sg * 0.35;
       }
+      pubicT = pubN ? pubSum / pubN : 0;
       const it = T > 0.5 ? Math.min(20, Math.round(T * 4)) : 0;
       if (it) this.smoothDisp(D, it);
       // folds: a narrow crease + a lobe dropping over it (after smoothing, so they are not lost)
@@ -447,7 +563,7 @@ export class BodyEngine {
         for (let i = 0; i < nv; i++) {
           const g = this.fg1[i] + this.fg2[i] * late, o = this.fo1[i] + this.fo2[i] * late;
           if (g + o < 1e-3) continue;
-          const dg = 0.38 * cap(T * phiS[i], 2.2) * smooth(0.12, 0.6, T);
+          const dg = 0.38 * sz * cap(T * phiS[i], 2.2) * smooth(0.12, 0.6, T);
           const a = (-0.7 * g + 0.6 * o) * dg;
           R[i * 3] = n[i * 3] * a; R[i * 3 + 1] = n[i * 3 + 1] * a - 0.42 * o * dg; R[i * 3 + 2] = n[i * 3 + 2] * a;
         }
@@ -456,7 +572,37 @@ export class BodyEngine {
       }
       for (let i = 0; i < nv * 3; i++) out[i] += D[i];
     }
-    return { T, arm, leg, e };
+    const clear = s.noCollide ? [0, 0] : this.clearArms(out, Math.max(0, 0.9 - Math.max(0, arm)));
+    if (X > 0) this.inflate(out, 1 + 0.085 * X + 0.004 * X * X);
+    return { T, X, arm, leg, e, clear, sz, pubicT, grown };
+  }
+
+  // Horizontal scale about the body's vertical axis. Head, hands and feet keep their size and only move with
+  // the part they hang from, so they are not stretched.
+  inflate(P, s) {
+    const F = this.m.fields, nv = this.nv, k = s - 1;
+    let cz = 0, n = 0;
+    for (let i = 0; i < nv; i++) if (this.isBody[i] && (F.abdomen[i] + F.chest[i] + F.pelvis[i]) > 0.5) { cz += P[i * 3 + 2]; n++; }
+    cz /= n || 1;
+    const parts = [['head', 0], ['hand', -1], ['hand', 1], ['foot', -1], ['foot', 1]];
+    const anchor = parts.map(([f, side]) => {
+      let x = 0, z = 0, w = 0;
+      for (let i = 0; i < nv; i++) { const a = F[f][i]; if (a < 0.5 || (side && Math.sign(P[i * 3]) !== side)) continue; x += P[i * 3] * a; z += P[i * 3 + 2] * a; w += a; }
+      return [x / (w || 1), z / (w || 1)];
+    });
+    for (let i = 0; i < nv; i++) {
+      const x = P[i * 3], z = P[i * 3 + 2];
+      const wh = F.head[i], wa = F.hand[i], wf = F.foot[i];
+      const w = Math.min(1, wh + wa + wf), free = 1 - w;
+      let dx = free * k * x, dz = free * k * (z - cz);
+      if (w > 0) {
+        const side = x < 0 ? -1 : 1;
+        const ah = anchor[0], aa = anchor[side < 0 ? 1 : 2], af = anchor[side < 0 ? 3 : 4];
+        dx += k * (wh * ah[0] + wa * aa[0] + wf * af[0]) * (w / (wh + wa + wf));
+        dz += k * (wh * (ah[1] - cz) + wa * (aa[1] - cz) + wf * (af[1] - cz)) * (w / (wh + wa + wf));
+      }
+      P[i * 3] = x + dx; P[i * 3 + 2] = z + dz;
+    }
   }
 
   volume(P) { // dm³

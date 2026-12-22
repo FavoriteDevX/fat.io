@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { loadModel, BodyEngine, buildSubdivision, fitProxy, ageParam, bodyFat, density } from './body.js';
+import { Genitals, PubicHair } from './anatomy.js';
+import { classifyPart, fatAt, PARTS } from './parts.js';
 
 {
 const $ = (id) => document.getElementById(id);
@@ -50,7 +52,7 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.NeutralToneMapping;
 renderer.toneMappingExposure = 1.0;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;   // PCF honours shadow.radius: soft edges on the skin
 stage.prepend(renderer.domElement);
 const scene = new THREE.Scene();
 const pmrem = new THREE.PMREMGenerator(renderer);
@@ -68,12 +70,14 @@ renderer.domElement.addEventListener('wheel', () => { userZoomed = true; }, { pa
 const key = new THREE.DirectionalLight(0xfff6ee, 2.3);
 key.position.set(2.2, 4.2, 3.2); key.castShadow = true;
 key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0004; key.shadow.normalBias = 0.025;
+key.shadow.radius = 4;          // a studio key is a large soft box, not a point: no hard dark stripes from the arms
+key.shadow.intensity = 0.6;     // skin bounces light into its own shadows
 const fill = new THREE.DirectionalLight(0xdfe9ff, 0.7); fill.position.set(-3.5, 2.2, 2.0);
 const rim = new THREE.DirectionalLight(0xffffff, 1.6); rim.position.set(-1.2, 3.2, -4);
 const rim2 = new THREE.DirectionalLight(0xfff4ea, 0.9); rim2.position.set(3, 2, -3);
 const hemi = new THREE.HemisphereLight(0xffffff, 0x8a7a70, 0.35);
 scene.add(key, key.target, fill, rim, rim2, hemi);
-const floor = new THREE.Mesh(new THREE.CircleGeometry(6, 64), new THREE.ShadowMaterial({ opacity: 0.22 }));
+const floor = new THREE.Mesh(new THREE.CircleGeometry(6, 64), new THREE.ShadowMaterial({ opacity: 0.34 }));
 floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
 const blobTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
   const r = g.createRadialGradient(64, 64, 0, 64, 64, 64); r.addColorStop(0, 'rgba(0,0,0,.55)'); r.addColorStop(0.45, 'rgba(0,0,0,.22)'); r.addColorStop(1, 'rgba(0,0,0,0)');
@@ -92,7 +96,7 @@ vec3 bumpN(vec3 sp, vec3 n, float h, float fd){
   float det=dot(sx,r1)*fd; vec2 dh=vec2(dFdx(h),dFdy(h));
   vec3 g=sign(det)*(dh.x*r1+dh.y*r2); return normalize(abs(det)*n-g);
 }`;
-const uCell = { value: 0 }, uDetail = { value: 1 }, uUnder = { value: 0 }, uClothC = { value: new THREE.Color('#2a2f38') };
+const uCell = { value: 0 }, uDetail = { value: 1 }, uUnder = { value: 0 }, uClothC = { value: new THREE.Color('#2a2f38') }, uVulva = { value: 0 };
 function makeSkin() {
   const m = new THREE.MeshPhysicalMaterial({
     vertexColors: true, roughness: 0.52, metalness: 0, specularIntensity: 0.5,
@@ -100,12 +104,23 @@ function makeSkin() {
     clearcoat: 0.05, clearcoatRoughness: 0.6,
   });
   m.onBeforeCompile = (sh) => {
-    sh.uniforms.uCell = uCell; sh.uniforms.uDetail = uDetail; sh.uniforms.uUnder = uUnder; sh.uniforms.uClothC = uClothC;
+    sh.uniforms.uCell = uCell; sh.uniforms.uDetail = uDetail; sh.uniforms.uUnder = uUnder; sh.uniforms.uClothC = uClothC; sh.uniforms.uVulva = uVulva;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec3 rest; attribute float cell; attribute float clothD; attribute vec2 fx; varying vec3 vRest; varying float vCell; varying float vCloth; varying vec2 vFx;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRest = rest; vCell = cell; vCloth = clothD; vFx = fx;');
+    // subsurface scattering (approximation): light wraps past the terminator, red travelling furthest in skin
+    const lp = THREE.ShaderChunk.lights_physical_pars_fragment;
+    const lambert = 'reflectedLight.directDiffuse += irradiance * BRDF_Lambert( material.diffuseColor );';
+    if (lp.includes(lambert)) {
+      sh.fragmentShader = sh.fragmentShader.replace('#include <lights_physical_pars_fragment>', lp.replace(lambert,
+        `{ float nl = dot( geometryNormal, directLight.direction ); vec3 w = vec3( 0.42, 0.17, 0.11 );
+           vec3 wrapped = clamp( ( vec3( nl ) + w ) / ( 1.0 + w ), 0.0, 1.0 ) * ( 1.0 + w * 0.35 );
+           reflectedLight.directDiffuse += wrapped * directLight.color * BRDF_Lambert( material.diffuseColor ); }`));
+    }
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vRest; varying float vCell; varying float vCloth; varying vec2 vFx; uniform float uCell; uniform float uDetail; uniform float uUnder; uniform vec3 uClothC;' + NOISE)
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRest; varying float vCell; varying float vCloth; varying vec2 vFx; uniform float uCell; uniform float uDetail; uniform float uUnder; uniform vec3 uClothC; uniform float uVulva;' + NOISE + `
+// adult female vulva in rest coordinates (dm): pudendal cleft between the labia majora, from the mons to the perineum
+float vulvaMask(vec3 r){ return uVulva * smoothstep(0.03, -0.07, r.y) * smoothstep(-0.5, -0.4, r.y) * smoothstep(0.38, 0.5, r.z) * smoothstep(0.3, 0.18, abs(r.x)); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
       float clothM = uUnder * smoothstep(-0.008, 0.008, vCloth);
       float fwc = length(fwidth(vRest));
@@ -119,6 +134,11 @@ function makeSkin() {
         float sm = line * grp * stK * smoothstep(0.03, 0.01, fwc);
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.16, 0.95, 1.0) + 0.02, sm * 0.55);
       }
+      {
+        float vm = vulvaMask(vRest), ax = abs(vRest.x);
+        float cleft = exp(-pow(ax / 0.02, 2.0)), lab = exp(-pow((ax - 0.07) / 0.05, 2.0));
+        diffuseColor.rgb *= 1.0 - vm * (0.38 * cleft + 0.12 * lab) * vec3(0.9, 1.05, 1.05);
+      }
       diffuseColor.rgb = mix(diffuseColor.rgb, uClothC, clothM);`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.92, clothM);')
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
@@ -127,18 +147,23 @@ function makeSkin() {
         float pores = (vn(vRest*95.0)-0.5) * smoothstep(0.004,0.0015,fw);
         float fine = (vn(vRest*30.0)-0.5) * smoothstep(0.012,0.005,fw);
         float c = vCell*uCell; float cel = 0.0;
-        if (c > 0.001) { float a = vn(vRest*7.5); float b = vn(vRest*15.0+3.1); cel = -(pow(abs(a-0.5)*2.0,0.8) + 0.35*b) * c * smoothstep(0.05,0.02,fw); }
+        // cellulite: shallow "orange-peel" dimples where fibrous septa tether the skin (subtle in real skin)
+        if (c > 0.001) { float a = vn(vRest*12.0); float b = vn(vRest*26.0+3.1); cel = -(smoothstep(0.5,0.85,a) + 0.35*smoothstep(0.55,0.9,b)) * c * smoothstep(0.05,0.02,fw); }
         // chronic lymphedema skin (legs, extreme grades): cobblestone relief
         float ly = vFx.y; float lym = 0.0;
         if (ly > 0.001) { lym = -(pow(abs(vn(vRest*5.0)-0.5)*2.0, 0.6) + 0.4*vn(vRest*13.0)) * ly * smoothstep(0.06,0.025,fw); }
-        float h = (pores*0.00032 + fine*0.00035 + cel*0.0025 + lym*0.006) * uDetail * (1.0 - clothM);
+        float vm = vulvaMask(vRest), ax = abs(vRest.x);
+        float vul = vm * (-0.0045 * exp(-pow(ax / 0.022, 2.0)) + 0.0022 * exp(-pow((ax - 0.075) / 0.05, 2.0)));
+        float h = (pores*0.00032 + fine*0.00035 + cel*0.0008 + lym*0.006) * uDetail * (1.0 - clothM) + vul * (1.0 - clothM);
         normal = bumpN(-vViewPosition, normal, h, faceDirection);
       }`);
   };
-  m.customProgramCacheKey = () => 'skin-v3';
+  m.customProgramCacheKey = () => 'skin-v5';
   return m;
 }
 const skin = makeSkin();
+const genitals = new Genitals(scene, NOISE);   // adult male, shown only without underwear
+const pubic = new PubicHair(scene);            // adults only, shown only without underwear
 const eyeMat = new THREE.MeshPhysicalMaterial({ roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.03, alphaTest: 0.5 });  // cornea: alpha 0 in the texture
 function hairMaterial(extra = {}) {
   return new THREE.MeshStandardMaterial({ visible: false, alphaToCoverage: true, alphaTest: 0.04, side: THREE.DoubleSide, roughness: 0.62, metalness: 0, ...extra });
@@ -296,6 +321,15 @@ function buildColors(P = coarse, T = 0) {
       const ratio = area[i] / Math.max(1e-6, E.restArea[i]);
       fxC[i * 3] = strReg * smooth(1.7, 3.6, ratio) * smooth(9, 14, yrs) * (0.55 + 0.45 * fresh);
       fxC[i * 3 + 1] = F.shin[i] * smooth(-4.2, -6.4, y) * lymphSkin;
+      // vascular redness: knees, elbows, cheeks, nose, ears, hands and feet are pinker than the trunk
+      const nzr = restN ? restN[i * 3 + 2] : 0;
+      const knee = F.thigh[i] * F.shin[i] * 4 * clamp(nzr + 0.3, 0, 1), elbow = F.upperarm[i] * F.forearm[i] * 4 * clamp(-nzr + 0.2, 0, 1);
+      const cheek = F.head[i] * Math.exp(-(((Math.abs(x) - 0.42) / 0.22) ** 2) - (((y - 6.62) / 0.22) ** 2)) * clamp(nzr, 0, 1);
+      const nose = F.head[i] * Math.exp(-((x / 0.12) ** 2) - (((y - 6.72) / 0.14) ** 2)) * smooth(1.45, 1.65, z);
+      const ears = F.head[i] * smooth(0.62, 0.72, Math.abs(x)) * smooth(6.2, 6.5, y) * smooth(7.1, 6.85, y);
+      const red = clamp(knee * 0.8 + elbow * 0.6 + cheek * 0.9 + nose * 0.7 + ears * 0.6 + F.hand[i] * 0.45 + F.foot[i] * 0.5, 0, 1);
+      r *= 1 + 0.03 * red; g *= 1 - 0.075 * red; bl *= 1 - 0.065 * red;
+      if (yrs >= 18) { const ph = PubicHair.density(x, y, z, state.sex) * 0.42; r *= 1 - ph; g *= 1 - ph * 1.12; bl *= 1 - ph * 1.2; }   // dense hair hides the skin
       void sc;
     }
     out[i * 3] = r; out[i * 3 + 1] = g; out[i * 3 + 2] = bl;
@@ -340,11 +374,10 @@ const covered = () => state.under || state.age < 18;   // under 18: always in un
 let lastCovered = null;
 function rebuildIndex() {
   lastCovered = covered();
-  const body = Array.from(RD.idx[0]);
-  const gen = state.sex && !covered() ? Array.from(RD.idx[1]) : [];
-  geo.setIndex(body.concat(gen));
+  geo.setIndex(Array.from(RD.idx[0]));   // the MakeHuman genital helper is replaced by anatomy.js
   ghostGeo.setIndex(Array.from(SD.idx[0]));
   uUnder.value = covered() ? 1 : 0;
+  uVulva.value = !state.sex && state.age >= 18 && !covered() ? 1 : 0;
 }
 
 let ghostKey = '';
@@ -402,19 +435,32 @@ function updateProxies(s) {
   }
 }
 
+function updateAnatomy(s, W) {
+  const nude = state.age >= 18 && !covered();
+  genitals.visible = nude && state.sex === 1;
+  if (nude && state.sex === 1) lastAnatomy = genitals.update(E, W, s, state.age, lin(TONES[state.tone][1]));
+  pubic.mesh.visible = nude;
+  if (nude) {
+    if (pubic.sex !== state.sex) pubic.build(fineRest, SD.idx[0], state.sex);
+    pubic.update(fine, fineN, hairColor().lerp(lin('#140d09'), 0.35 * (1 - smooth(45, 80, state.age))));
+  }
+}
+let lastAnatomy = null;
+
 let pending = false, prevBox = 0;
 function update() { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; apply(); }); } }
 function apply() {
   if (!E) { renderUI(null); return; }
   const s = shape(state, state.kg, coarse);
   lastSolve = s;
-  const W = new Float32Array(E.nv * 3); toWorld(coarse, W, s);
+  const W = new Float32Array(E.nv * 3); toWorld(coarse, W, s); lastW = W;
   SD.apply(W, fine);
   SD.normals(fine, fineN, [0, 1]);
   SD.gather(fine, rPos, 3); SD.gather(fineN, rNor, 3);
   geo.attributes.position.needsUpdate = true; geo.attributes.normal.needsUpdate = true;
   geo.computeBoundingSphere();
   updateProxies(s);
+  updateAnatomy(s, W);
   uCell.value = (state.sex ? 0.25 : 1) * smooth(26, 45, s.bf) * smooth(12, 20, state.age) * smooth(2.2, 0.8, s.T);
   if (colorF === null || Math.abs(colorF - s.f) > 0.06) { clearTimeout(colorTimer); colorTimer = setTimeout(() => buildColors(coarse, lastSolve.T), 90); }
   updateGhost();
@@ -422,7 +468,93 @@ function apply() {
   const bw = Math.round(geo.boundingSphere.radius * 20);
   if (bw !== prevBox) { prevBox = bw; frame(false); }
   renderUI(s);
+  if (card.key) fillCard();
 }
+
+// ---------------- body-part cards (click a part; works at every age) ----------------
+let lastW = null, restN = null, neckRing = null, kneeY = 0;
+const card = { key: null, obj: null, vi: -1, ci: -1, down: null };
+const raycaster = new THREE.Raycaster();
+const cardEl = $('card'), pinEl = $('pin');
+function healthyKg() {
+  const h = state.cm / 100;
+  return (state.age >= 18 ? 22 : (iotf('OW', state.age, state.sex) - 3)) * h * h;
+}
+function nearestCoarse(p) {
+  let best = -1, bd = Infinity;
+  for (let i = 0; i < E.nv; i++) {
+    if (!E.isBody[i]) continue;
+    const dx = lastW[i * 3] - p.x, dy = lastW[i * 3 + 1] - p.y, dz = lastW[i * 3 + 2] - p.z, d = dx * dx + dy * dy + dz * dz;
+    if (d < bd) { bd = d; best = i; }
+  }
+  return best;
+}
+function pickAt(cx, cy) {
+  if (!E || !lastW) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  raycaster.setFromCamera(new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1), camera);
+  const objs = [mesh, genitals.shaft, genitals.scrotum, pubic.mesh, ...Object.values(proxies).map(o => o.mesh)].filter(o => o.visible);
+  const hit = raycaster.intersectObjects(objs, false)[0];
+  if (!hit) { closeCard(); return; }
+  const o = hit.object, f = hit.face;
+  const near = [f.a, f.b, f.c].map(i => [i, new THREE.Vector3().fromBufferAttribute(o.geometry.attributes.position, i).distanceToSquared(hit.point)]).sort((a, b) => a[1] - b[1])[0][0];
+  const ci = nearestCoarse(hit.point);
+  let key;
+  if (o === genitals.shaft) key = 'penis';
+  else if (o === genitals.scrotum) key = 'scrotum';
+  else if (o === pubic.mesh) key = 'pubicHair';
+  else if (o === proxies.hairM?.mesh || o === proxies.hairF?.mesh) key = 'hair';
+  else if (o === proxies.eyes?.mesh || o === proxies.lashes?.mesh) key = 'eyes';
+  else if (o === proxies.brows?.mesh) key = 'face';
+  else key = classifyPart(E, ci, restN, { covered: covered(), adult: state.age >= 18, sex: state.sex, kneeY });
+  Object.assign(card, { key, obj: o, vi: near, ci });
+  fillCard();
+  cardEl.hidden = false; pinEl.hidden = false;
+  placeCard();
+}
+function fillCard() {
+  const P = PARTS[card.key], s = lastSolve; if (!P || !s) return;
+  const ctx = {
+    sex: state.sex, age: state.age, kg: state.kg, cm: state.cm, bf: s.bf, bmi: s.bmi,
+    fatCm: fatAt(E, card.ci, s, state.sex),
+    waist: E.girth(coarse, E.waistRing) * s.k * 100, hip: E.girth(coarse, E.hipRing) * s.k * 100,
+    neck: E.girth(coarse, neckRing) * s.k * 100, healthyKg: healthyKg(), penis: lastAnatomy,
+  };
+  $('cardT').textContent = P.name;
+  $('cardD').textContent = P.text(ctx);
+  const facts = P.facts(ctx);
+  $('cardF').innerHTML = facts.map(f => `<dt>${esc(f.label)}</dt><dd>${esc(f.value)}</dd>`).join('');
+  $('cardF').hidden = !facts.length;
+}
+function closeCard() { card.key = null; cardEl.hidden = true; pinEl.hidden = true; }
+const _v = new THREE.Vector3();
+function placeCard() {
+  if (!card.key) return;
+  const o = card.obj;
+  if (!o.visible) { closeCard(); return; }
+  _v.fromBufferAttribute(o.geometry.attributes.position, card.vi).applyMatrix4(o.matrixWorld).project(camera);
+  const W = stage.clientWidth, cv = renderer.domElement, top = cv.offsetTop;
+  const x = (_v.x * 0.5 + 0.5) * cv.clientWidth, y = top + (-_v.y * 0.5 + 0.5) * cv.clientHeight;
+  pinEl.style.left = x + 'px'; pinEl.style.top = y + 'px';
+  const cw = cardEl.offsetWidth, ch = cardEl.offsetHeight, gap = 18;
+  let left, tt;
+  if (W < 560) {   // narrow screens: card in the half of the canvas away from the point, so it never hides it
+    left = (W - cw) / 2;
+    tt = y > top + cv.clientHeight / 2 ? top + 10 : top + cv.clientHeight - ch - 10;
+  } else {
+    left = x + gap; if (left + cw > W - 12) left = x - gap - cw; left = clamp(left, 12, Math.max(12, W - cw - 12));
+    tt = clamp(y - ch / 2, 12, Math.max(12, stage.clientHeight - ch - 12));
+  }
+  cardEl.style.left = left + 'px'; cardEl.style.top = tt + 'px';
+}
+renderer.domElement.addEventListener('pointerdown', (e) => { card.down = e.button === 0 ? [e.clientX, e.clientY, performance.now()] : null; });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  const d = card.down; card.down = null;
+  if (!d || Math.hypot(e.clientX - d[0], e.clientY - d[1]) > 6 || performance.now() - d[2] > 650) return;   // a drag rotates; a click picks
+  pickAt(e.clientX, e.clientY);
+});
+$('cardX').addEventListener('click', closeCard);
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && card.key) closeCard(); });
 
 // ---------------- UI ----------------
 function classify(bmi, age, male) {
@@ -672,6 +804,7 @@ renderer.setAnimationLoop(() => {
   }
   controls.update();
   renderer.render(scene, camera);
+  if (card.key) placeCard();
 });
 
 // ---------------- loading ----------------
@@ -683,6 +816,9 @@ loadModel('assets/model.json', (got, total) => {
   return new Promise(r => setTimeout(() => r(m), 30));
 }).then((m) => {
   E = new BodyEngine(m);
+  restN = new Float32Array(m.nv * 3); E.vertexNormals(m.base, restN);
+  neckRing = E.ring(6.05, 0.09).filter(i => m.fields.neck[i] > 0.4 && m.fields.head[i] < 0.3);   // mid-neck, ~40 cm on an average man
+  kneeY = E.jointCenter(m.base, 'l-knee')[1];
   SD = buildSubdivision(m.nv, [m.quads.body, m.quads.genital], [m.uv.body, m.uv.genital]);
   RD = SD.render;
   coarse = new Float32Array(m.nv * 3);
@@ -728,10 +864,10 @@ loadModel('assets/model.json', (got, total) => {
     loadTex(j.hair.brows.file).then(t => { hairMats.brows.map = t; hairMats.brows.visible = true; hairMats.brows.needsUpdate = true; });
     loadTex(j.hair.lashes.file).then(t => { hairMats.lashes.map = t; hairMats.lashes.visible = true; hairMats.lashes.needsUpdate = true; });
     loadTex('assets/textures/eye.webp').then(t => { eyeMat.map = t; eyeMat.needsUpdate = true; });
-  }).catch((e) => console.warn('texturas', e));
+  }).catch((e) => console.warn('textures', e));
   camera.position.copy(camAnim.to); controls.target.copy(camAnim.tt); camAnim = null;
   $('load').remove();
-  window.__fatio = { state, set(o) { Object.assign(state, o); bodyChanged(true); apply(); frame(true); if (camAnim) { camera.position.copy(camAnim.to); controls.target.copy(camAnim.tt); camAnim = null; } }, E, info: () => lastSolve, camera, controls };
+  window.__fatio = { pickAt, card: () => card.key && { key: card.key, title: $('cardT').textContent, text: $('cardD').textContent, facts: $('cardF').textContent }, state, set(o) { Object.assign(state, o); bodyChanged(true); apply(); frame(true); if (camAnim) { camera.position.copy(camAnim.to); controls.target.copy(camAnim.tt); camAnim = null; } }, E, info: () => lastSolve, camera, controls, mesh };
 }).catch((err) => {
   $('loadTxt').textContent = 'Could not load the 3D model: ' + err.message;
   console.error(err);
