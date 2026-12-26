@@ -187,6 +187,89 @@ for s, S in [('L', '.L'), ('R', '.R')]:
                     [f'toe{i}-{j}{S}' for i in range(1, 6) for j in range(1, 4)])
     fields['leg' + s] = np.clip(l / total, 0, 1)
 field_names = list(fields.keys())
+
+# ---------- face variation ----------
+# One signed target per facial feature: (incr - decr) / 2, left and right summed. A person's face is a random
+# blend of these (moderate weights), so not everybody shares the base mesh's face.
+def tgt(p): return to_dense(read_target(f'{T}/{p}.target'))
+def lr(p): return tgt(p.format(s='l')) + tgt(p.format(s='r'))
+def signed(a, b, both=False):
+    g = lr if both else tgt
+    return (g(a) - g(b)) / 2.0
+face = {
+    'nose-w': ('nose/nose-scale-horiz-incr', 'nose/nose-scale-horiz-decr'),
+    'nose-h': ('nose/nose-scale-vert-incr', 'nose/nose-scale-vert-decr'),
+    'nose-d': ('nose/nose-scale-depth-incr', 'nose/nose-scale-depth-decr'),
+    'nose-hump': ('nose/nose-hump-incr', 'nose/nose-hump-decr'),
+    'nose-tip': ('nose/nose-point-width-incr', 'nose/nose-point-width-decr'),
+    'nose-tipup': ('nose/nose-point-up', 'nose/nose-point-down'),
+    'nose-nostril': ('nose/nose-nostrils-width-incr', 'nose/nose-nostrils-width-decr'),
+    'nose-flare': ('nose/nose-flaring-incr', 'nose/nose-flaring-decr'),
+    'nose-curve': ('nose/nose-curve-convex', 'nose/nose-curve-concave'),
+    'mouth-w': ('mouth/mouth-scale-horiz-incr', 'mouth/mouth-scale-horiz-decr'),
+    'mouth-h': ('mouth/mouth-scale-vert-incr', 'mouth/mouth-scale-vert-decr'),
+    'lip-up': ('mouth/mouth-upperlip-volume-incr', 'mouth/mouth-upperlip-volume-decr'),
+    'lip-lo': ('mouth/mouth-lowerlip-volume-incr', 'mouth/mouth-lowerlip-volume-decr'),
+    'mouth-fwd': ('mouth/mouth-trans-forward', 'mouth/mouth-trans-backward'),
+    'mouth-angle': ('mouth/mouth-angles-up', 'mouth/mouth-angles-down'),
+    'mouth-y': ('mouth/mouth-trans-up', 'mouth/mouth-trans-down'),
+    'cupid': ('mouth/mouth-cupidsbow-incr', 'mouth/mouth-cupidsbow-decr'),
+    'chin-w': ('chin/chin-width-incr', 'chin/chin-width-decr'),
+    'chin-h': ('chin/chin-height-incr', 'chin/chin-height-decr'),
+    'chin-prom': ('chin/chin-prominent-incr', 'chin/chin-prominent-decr'),
+    'chin-prog': ('chin/chin-prognathism-incr', 'chin/chin-prognathism-decr'),
+    'jaw': ('chin/chin-bones-incr', 'chin/chin-bones-decr'),
+    'chin-cleft': ('chin/chin-cleft-incr', 'chin/chin-cleft-decr'),
+    'head-w': ('head/head-scale-horiz-incr', 'head/head-scale-horiz-decr'),
+    'head-h': ('head/head-scale-vert-incr', 'head/head-scale-vert-decr'),
+    'head-d': ('head/head-scale-depth-incr', 'head/head-scale-depth-decr'),
+    'head-back': ('head/head-back-scale-depth-incr', 'head/head-back-scale-depth-decr'),
+    'forehead-h': ('forehead/forehead-scale-vert-incr', 'forehead/forehead-scale-vert-decr'),
+    'forehead-fwd': ('forehead/forehead-trans-forward', 'forehead/forehead-trans-backward'),
+    'temple': ('forehead/forehead-temple-incr', 'forehead/forehead-temple-decr'),
+    'brow-y': ('eyebrows/eyebrows-trans-up', 'eyebrows/eyebrows-trans-down'),
+    'brow-angle': ('eyebrows/eyebrows-angle-up', 'eyebrows/eyebrows-angle-down'),
+    'brow-fwd': ('eyebrows/eyebrows-trans-forward', 'eyebrows/eyebrows-trans-backward'),
+}
+face_lr = {
+    'eye-scale': ('eyes/{s}-eye-scale-incr', 'eyes/{s}-eye-scale-decr'),
+    'eye-y': ('eyes/{s}-eye-trans-up', 'eyes/{s}-eye-trans-down'),
+    'eye-x': ('eyes/{s}-eye-trans-out', 'eyes/{s}-eye-trans-in'),
+    'eye-open': ('eyes/{s}-eye-height2-incr', 'eyes/{s}-eye-height2-decr'),
+    'eye-angle': ('eyes/{s}-eye-eyefold-angle-up', 'eyes/{s}-eye-eyefold-angle-down'),
+    'eye-bag': ('eyes/{s}-eye-bag-incr', 'eyes/{s}-eye-bag-decr'),
+    'eye-fold': ('eyes/{s}-eye-eyefold-down', 'eyes/{s}-eye-eyefold-up'),
+    'eye-epi': ('eyes/{s}-eye-epicanthus-in', 'eyes/{s}-eye-epicanthus-out'),
+    'eye-push': ('eyes/{s}-eye-push1-in', 'eyes/{s}-eye-push1-out'),
+    'ear-scale': ('ears/{s}-ear-scale-incr', 'ears/{s}-ear-scale-decr'),
+    'ear-wing': ('ears/{s}-ear-wing-incr', 'ears/{s}-ear-wing-decr'),
+    'ear-lobe': ('ears/{s}-ear-lobe-incr', 'ears/{s}-ear-lobe-decr'),
+    'ear-rot': ('ears/{s}-ear-rot-backward', 'ears/{s}-ear-rot-forward'),
+    'cheekbone': ('cheek/{s}-cheek-bones-incr', 'cheek/{s}-cheek-bones-decr'),
+    'cheek-in': ('cheek/{s}-cheek-inner-incr', 'cheek/{s}-cheek-inner-decr'),
+}
+for k, (a, b) in face.items():
+    targets.append(('f-' + k, signed(a, b)))
+for k, (a, b) in face_lr.items():
+    targets.append(('f-' + k, signed(a, b, True)))
+for k in ['oval', 'round', 'square', 'rectangular', 'triangular', 'invertedtriangular', 'diamond']:
+    targets.append(('f-shape-' + k, tgt(f'head/head-{k}')))
+# ancestry differences of the head and face only (the body keeps the averaged macro shape): a face is a blend
+fmask = np.clip(fields['head'][keep] + 0.6 * fields['neck'][keep], 0, 1)[:, None]
+# The macro targets also carry each group's average stature: restricted to the head that moved the whole head up or
+# down (up to ~1 dm, the head sank into the neck). Keep only the shape: take out the best translation + uniform scale.
+hm = fields['head'][keep] > 0.5
+hc = P[hm].astype(np.float64).mean(0); hq = P[hm] - hc
+def shape_only(d):
+    dh = d[hm]; t = dh.mean(0)
+    sc = ((dh - t) * hq).sum() / (hq * hq).sum()
+    return d - (t + sc * (P - hc))
+for g in ['female', 'male']:
+    for a in ['baby', 'child', 'young', 'old']:
+        r = {x: to_dense(read_target(f'{T}/macrodetails/{x}-{g}-{a}.target')) for x in ['african', 'asian', 'caucasian']}
+        avg = (r['african'] + r['asian'] + r['caucasian']) / 3.0
+        targets.append((f'rA-{g}-{a}', shape_only(r['african'] - avg) * fmask))
+        targets.append((f'rS-{g}-{a}', shape_only(r['asian'] - avg) * fmask))
 F = np.stack([fields[k][keep] for k in field_names], 1)
 F = np.round(F * 255).astype(np.uint8)
 

@@ -68,6 +68,27 @@ const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const cap = (x, c) => c * (1 - Math.exp(-x / c)); // soft limit, ~x for small x
 
+// ---- faces: CC0 MakeHuman feature targets (tools/preprocess.py), one random but reproducible blend per seed ----
+const FACE_FEATURES = ['nose-w', 'nose-h', 'nose-d', 'nose-hump', 'nose-tip', 'nose-tipup', 'nose-nostril', 'nose-flare', 'nose-curve',
+  'mouth-w', 'mouth-h', 'lip-up', 'lip-lo', 'mouth-fwd', 'mouth-angle', 'mouth-y', 'cupid', 'chin-w', 'chin-h', 'chin-prom', 'chin-prog',
+  'jaw', 'chin-cleft', 'head-w', 'head-h', 'head-d', 'head-back', 'forehead-h', 'forehead-fwd', 'temple', 'brow-y', 'brow-angle', 'brow-fwd',
+  'eye-scale', 'eye-y', 'eye-x', 'eye-open', 'eye-angle', 'eye-bag', 'eye-fold', 'eye-epi', 'eye-push', 'ear-scale', 'ear-wing', 'ear-lobe',
+  'ear-rot', 'cheekbone', 'cheek-in'];
+const HEAD_SHAPES = ['oval', 'round', 'square', 'rectangular', 'triangular', 'invertedtriangular', 'diamond'];
+export function makeFace(seed) {
+  let a = (Math.imul(seed | 0, 2654435761) ^ 0x9e3779b9) >>> 0;
+  const rnd = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const gauss = () => { const u = 1 - rnd(), v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+  // moderate weights: MakeHuman's ±1 are caricatures, real faces differ by a fraction of that in each feature
+  // (overall head size varies less than the features: its targets get a smaller share)
+  const feat = FACE_FEATURES.map(k => ['f-' + k, clamp(gauss() * 0.3, -0.7, 0.7) * (/^head-[whd]$/.test(k) ? 0.6 : 1)]);
+  feat.push(['f-shape-' + HEAD_SHAPES[Math.floor(rnd() * HEAD_SHAPES.length)], 0.1 + 0.3 * rnd()]);
+  // ancestry of the facial structure as a blend of MakeHuman's three references (most faces are mixtures)
+  const ex = [0, 0, 0].map(() => -Math.log(1 - 0.999 * rnd())), sum = ex[0] + ex[1] + ex[2];
+  const [wa, ws, wc] = ex.map(v => v / sum);
+  return { seed, feat, rA: wa - wc, rS: ws - wc };
+}
+
 export function ageParam(years) {
   return years < 25 ? (years - 1) / 48 : 0.5 + (years - 25) / 130;
 }
@@ -229,17 +250,20 @@ export class BodyEngine {
       // gluteal fold
       add(1, y - (-1.32 + 0.38 * ((ax - 0.55) / 0.8) ** 2), 0.15, backS * smooth(0.12, 0.35, ax) * smooth(1.6, 1.15, ax) * (1 - F.shin[i]) * 0.4);
       // limbs: elbow, wrist, knee, ankle (boundary between skin-weight fields; the proximal side drops over it)
-      add(1, (F.upperarm[i] - F.forearm[i]) * 0.45, 0.12, Math.min(1, (F.upperarm[i] + F.forearm[i]) * 2) * smooth(0.95, 0.6, Math.abs(F.upperarm[i] - F.forearm[i])) * 0.5);
-      add(1, (F.forearm[i] - F.hand[i]) * 0.4, 0.1, Math.min(1, (F.forearm[i] + F.hand[i]) * 2) * smooth(0.95, 0.6, Math.abs(F.forearm[i] - F.hand[i])) * 0.55);
+      // (each gated by the distal field: where the proximal field only ramps up from the joint above, as the shin does
+      // at the knee, the lobe term would otherwise put a ring there)
+      add(1, (F.upperarm[i] - F.forearm[i]) * 0.45, 0.12, Math.min(1, (F.upperarm[i] + F.forearm[i]) * 2) * smooth(0.95, 0.6, Math.abs(F.upperarm[i] - F.forearm[i])) * smooth(0.01, 0.08, F.forearm[i]) * 0.5);
+      add(1, (F.forearm[i] - F.hand[i]) * 0.4, 0.1, Math.min(1, (F.forearm[i] + F.hand[i]) * 2) * smooth(0.95, 0.6, Math.abs(F.forearm[i] - F.hand[i])) * smooth(0.01, 0.08, F.hand[i]) * 0.55);
       // knee: a crease behind it and on the inner side, not a ring all round (that read as the hem of shorts)
-      add(1, (F.thigh[i] - F.shin[i]) * 0.55, 0.15, Math.min(1, (F.thigh[i] + F.shin[i]) * 2) * smooth(0.95, 0.6, Math.abs(F.thigh[i] - F.shin[i])) * (0.05 + 0.35 * clamp(-nz + 0.1, 0, 1) + 0.15 * clamp(-nx * Math.sign(x) * 1.2, 0, 1)));
-      add(2, (F.shin[i] - F.foot[i]) * 0.45, 0.11, Math.min(1, (F.shin[i] + F.foot[i]) * 2) * smooth(0.95, 0.6, Math.abs(F.shin[i] - F.foot[i])) * 0.9);
+      add(1, (F.thigh[i] - F.shin[i]) * 0.55, 0.15, Math.min(1, (F.thigh[i] + F.shin[i]) * 2) * smooth(0.95, 0.6, Math.abs(F.thigh[i] - F.shin[i])) * smooth(0.01, 0.08, F.shin[i]) * (0.05 + 0.35 * clamp(-nz + 0.1, 0, 1) + 0.15 * clamp(-nx * Math.sign(x) * 1.2, 0, 1)));
+      add(2, (F.shin[i] - F.foot[i]) * 0.45, 0.11, Math.min(1, (F.shin[i] + F.foot[i]) * 2) * smooth(0.95, 0.6, Math.abs(F.shin[i] - F.foot[i])) * smooth(0.01, 0.08, F.foot[i]) * 0.9);
       // leg lymphedema at extreme grades: column-shaped leg + medial knee fat pad
       const inner = clamp(-nx * Math.sign(x) * 1.2, 0, 1);
       const kn = x > 0 ? lk : rk;
       const dk = Math.hypot(x - kn[0], y - kn[1]);
       // lymphoedema keeps the leg a column down to the ankle and puffs the top of the foot (Stemmer sign)
-      this.lymph[i] = F.shin[i] * smooth(-7.75, -7.25, y) * smooth(-3.3, -4.6, y) * 0.6 + F.foot[i] * smooth(0.2, 0.7, nz + 0.3) * smooth(-8.0, -7.5, y) * 0.25
+      // (a smooth ramp along the whole leg, not the shin's skin weight: that steps at the knee and left a ledge there)
+      this.lymph[i] = (F.legL[i] + F.legR[i]) * (1 - F.foot[i]) * smooth(-7.75, -7.25, y) * smooth(-2.6, -4.8, y) * 0.6 + F.foot[i] * smooth(0.2, 0.7, nz + 0.3) * smooth(-8.0, -7.5, y) * 0.25
         + inner * Math.exp(-((dk / 0.75) ** 2)) * 0.35 * (F.thigh[i] + F.shin[i]);
       // medial thigh lobes sag
       this.sagW[i] += F.thigh[i] * inner * smooth(-3.8, -1.5, y) * 0.35;
@@ -248,6 +272,20 @@ export class BodyEngine {
     // smoothed reference thickness (for fold depth)
     const ps = (src) => { const a = new Float32Array(nv * 3); for (let i = 0; i < nv; i++) a[i * 3] = src[i]; this.smoothDispRaw(a, 6); const o = new Float32Array(nv); for (let i = 0; i < nv; i++) o[i] = a[i * 3]; return o; };
     this.phiMs = ps(this.phiM); this.phiFs = ps(this.phiF);
+    { const a = new Float32Array(nv * 3); for (let i = 0; i < nv; i++) a[i * 3] = this.lymph[i]; this.smoothDispRaw(a, 12); for (let i = 0; i < nv; i++) this.lymph[i] = a[i * 3]; }
+    // where the neck meets the shoulders, upper back and the underside of the jaw (see fillNeck)
+    {
+      const nf = new Float32Array(nv), idx = [];
+      for (let i = 0; i < nv; i++) {
+        if (!this.isBody[i]) continue;
+        const x = base[i * 3], y = base[i * 3 + 1], z = base[i * 3 + 2], nz = rn[i * 3 + 2];
+        let w = smooth(4.4, 5.0, y) * smooth(6.75, 6.35, y) * smooth(2.7, 1.7, Math.hypot(x, z - 0.15));
+        w *= clamp(1 - F.armL[i] - F.armR[i], 0, 1);
+        w *= 1 - F.head[i] * Math.max(smooth(0.2, 0.5, nz) * smooth(6.12, 6.3, y), smooth(6.35, 6.55, y));   // not the chin, lips or ears
+        if (w > 0.01) { nf[i] = w; idx.push(i); }
+      }
+      this.neckFillW = nf; this.neckFillIdx = Uint32Array.from(idx);
+    }
     // rest area per vertex (stretch marks)
     this.restArea = new Float32Array(nv); this.vertexArea(base, this.restArea);
     // measuring rings (tape measure) — waist and hip (largest gluteal projection)
@@ -348,7 +386,7 @@ export class BodyEngine {
   // arm's axis only has to stay half an arm's thickness outside the trunk (a full thickness when lean): (1) the shoulder abducts until the
   // upper-arm axis is there; (2) the elbow turns the forearm toward the body until its axis is there too (or away,
   // if it would pass through). The second pass then flattens the arm where it presses on the trunk (contactArms).
-  clearArms(P, maxTh = 1.15, soft = 0) {
+  clearArms(P, maxTh = 1.15, soft = 0, flex = 0) {
     const { cz, look } = this.buildEnvelope(P);
     const cen = (S, stride) => { const c = [0, 0, 0]; let n = 0; for (let k = 0; k < S.length; k += stride) { const i = S[k]; c[0] += P[i * 3]; c[1] += P[i * 3 + 1]; c[2] += P[i * 3 + 2]; n++; } return c.map(v => v / n); };
     const radius = (S, stride, c, j) => {   // mean distance of the samples from the axis joint→c
@@ -366,7 +404,7 @@ export class BodyEngine {
       const rx = cs * x - sn * y + c[0], ry = sn * x + cs * y + c[1], e = look(rx, ry, p[2]);
       return e > 0 && Math.hypot(rx, p[2] - cz) < e - margin;
     };
-    const out = [0, 0, 0, 0];
+    const out = [0, 0, 0, 0, 0, 0];
     for (const side of [0, 1]) {
       const sg = side ? -1 : 1, c = this.jointCenter(P, side ? 'r-shoulder' : 'l-shoulder');
       const U = this.upSamples[side], cu = cen(U, 1), ce0 = this.jointCenter(P, side ? 'r-elbow' : 'l-elbow');
@@ -376,7 +414,24 @@ export class BodyEngine {
       while (th < maxTh && (inside(cu, c, sg * th, mU) || inside(ce0, c, sg * th, mU))) th += 0.02;
       if (th > 0) this.rotateZ(P, side ? 'armR' : 'armL', c, sg * th);
       const ce = this.jointCenter(P, side ? 'r-elbow' : 'l-elbow'), S = this.armSamples[side], H = this.handIdx[side];
-      const cf = cen(S, 2), ch = cen(H, 1), mF = -(1 - 0.5 * soft) * radius(S, 2, cf, ce), mH = -0.15;
+      let cf = cen(S, 2), ch = cen(H, 1);
+      const mF = -(1 - 0.5 * soft) * radius(S, 2, cf, ce), mH = -0.15;
+      // very wide hips: the forearms come forward until they meet the side of the belly, as heavy people hold
+      // them, instead of lying sideways on the hip rolls
+      let fl = 0;
+      if (flex) {
+        const rx = (p, a) => { const y = p[1] - ce[1], z = p[2] - ce[2], cs = Math.cos(a), sn = Math.sin(a); return [p[0], ce[1] + cs * y + sn * z, ce[2] - sn * y + cs * z]; };
+        const hitX = (a) => inside(rx(cf, a), ce, 0, mF) || inside(rx(ch, a), ce, 0, mH);
+        // at most until the forearm is near horizontal (it already points forward-down in the rest pose); a forearm
+        // the fat has pushed forward and up is lowered instead, until it lies on the belly
+        const a0 = Math.atan2(cf[2] - ce[2], ce[1] - cf[1]), fmax = clamp(1.3 - a0, 0, flex);
+        if (!hitX(0)) {
+          if (fmax > 0) { while (fl + 0.04 <= fmax && !hitX(fl + 0.04)) fl += 0.04; }
+          else if (a0 > 1.25) { const lo = -flex * (a0 - 0.7); while (fl - 0.04 >= lo && !hitX(fl - 0.04)) fl -= 0.04; }
+        }
+        if (fl) { this.rotateX(P, this.foreW[side], ce, fl); cf = cen(S, 2); ch = cen(H, 1); }
+      }
+      out[4 + side] = fl;
       const hit = (ang) => inside(cf, ce, ang, mF) || inside(ch, ce, ang, mH);
       let ph = 0;
       if (hit(0)) { while (ph < 0.9 && hit(sg * ph)) ph += 0.02; }
@@ -531,6 +586,18 @@ export class BodyEngine {
     }
   }
 
+  // rotation in the sagittal plane about c (positive: a limb hanging down swings forward)
+  rotateX(P, field, c, ang) {
+    if (!ang) return;
+    const cs = Math.cos(ang), sn = Math.sin(ang), w = typeof field === 'string' ? this.m.fields[field] : field;
+    for (let i = 0; i < this.nv; i++) {
+      const wi = w[i]; if (!wi) continue;
+      const y = P[i * 3 + 1] - c[1], z = P[i * 3 + 2] - c[2];
+      const ry = cs * y + sn * z, rz = -sn * y + cs * z;
+      P[i * 3 + 1] += (ry - y) * wi; P[i * 3 + 2] += (rz - z) * wi;
+    }
+  }
+
   // s: {sex: 0|1 (1 = male), age: 0..1 (MakeHuman parameter), f: fat (0 thin, .5 average, 1 MakeHuman obese, >1 excess)}
   // Two passes: the first finds how far the arms must move to rest against the fattened trunk; the second poses
   // them first and grows the fat around the posed arms, so the chest is not dragged along with a raised arm.
@@ -557,7 +624,13 @@ export class BodyEngine {
         this.addT(out, `race-${g}-${a}`, gv * av);
         this.addT(out, `u-${g}-${a}-minweight`, gv * av * minW);
         this.addT(out, `u-${g}-${a}-maxweight`, gv * av * maxW);
+        if (s.face) { this.addT(out, `rA-${g}-${a}`, gv * av * s.face.rA); this.addT(out, `rS-${g}-${a}`, gv * av * s.face.rS); }
       }
+    }
+    if (s.face) {
+      // children's features are smaller and less individual: weaker blend
+      const fk = clamp(A.young + A.old + 0.6 * A.child + 0.3 * A.baby, 0, 1);
+      for (const [n, w] of s.face.feat) this.addT(out, n, w * fk);
     }
     const adult = A.young + A.old + A.child * 0.15;
     const grown = clamp(adult / 0.6, 0, 1);            // 0 = child, 1 = adult body
@@ -642,9 +715,11 @@ export class BodyEngine {
       this.rotateZ(out, 'armR', this.jointCenter(out, 'r-shoulder'), -arm);
     }
     if (s.pose) {   // contact pose found by the first pass: shoulders, then elbows
-      const [tl, tr, pl, pr] = s.pose;
+      const [tl, tr, pl, pr, fl = 0, fr = 0] = s.pose;
       this.rotateZ(out, 'armL', this.jointCenter(out, 'l-shoulder'), tl);
       this.rotateZ(out, 'armR', this.jointCenter(out, 'r-shoulder'), -tr);
+      this.rotateX(out, this.foreW[0], this.jointCenter(out, 'l-elbow'), fl);
+      this.rotateX(out, this.foreW[1], this.jointCenter(out, 'r-elbow'), fr);
       this.rotateZ(out, this.foreW[0], this.jointCenter(out, 'l-elbow'), pl);
       this.rotateZ(out, this.foreW[1], this.jointCenter(out, 'r-elbow'), -pr);
     }
@@ -683,13 +758,14 @@ export class BodyEngine {
       pubicT = pubN ? pubSum / pubN : 0;
       const it = T > 0.5 ? Math.min(30, Math.round(T * 4 + 2 * T * smooth(2.5, 4.6, T))) : 0;   // extreme layers: rounder lobes
       if (it) this.smoothDisp(D, it);
+      if (T > 0.6) this.blendNeck(D, Math.round(100 * smooth(0.6, 3.5, T)));
       // folds: a narrow crease + a lobe dropping over it (after smoothing, so they are not lost)
       if (T > 0.12) {
         const late = smooth(0.7, 2.6, T), late2 = smooth(2.2, 4.4, T), R = this.tmpF || (this.tmpF = new Float32Array(nv * 3));
         R.fill(0);
         for (let i = 0; i < nv; i++) {
           // at extreme thickness the knee crease gives way to the thigh lobes hanging over it (no ring at knee height)
-          const kf = 1 - 0.75 * Math.min(1, this.m.fields.thigh[i] + this.m.fields.shin[i]) * late2;
+          const kf = 1 - Math.min(1, this.m.fields.thigh[i] + this.m.fields.shin[i]) * late2;
           const g = this.fg1[i] * kf + this.fg2[i] * late, o = this.fo1[i] * kf + this.fo2[i] * late;
           if (g + o < 1e-3) continue;
           const dg = 0.38 * sz * cap(T * phiS[i], 2.2) * smooth(0.12, 0.6, T);
@@ -716,9 +792,28 @@ export class BodyEngine {
     }
     let clear = [0, 0, 0, 0];
     if (s.pose) { clear = s.pose; if (T > 0.2) this.contactArms(out); }
-    else if (!s.noCollide) clear = this.clearArms(out, Math.max(0, 1.15 - Math.max(0, arm)), smooth(0.2, 2.0, T));
+    else if (!s.noCollide) clear = this.clearArms(out, Math.max(0, 1.15 - Math.max(0, arm)), smooth(0.2, 2.0, T), (s.flex ?? 1.0) * smooth(2.6, 4.4, T));
     if (X > 0) this.inflate(out, 1 + 0.085 * X + 0.004 * X * X);
     return { T, X, arm, leg, e, clear, sz, pubicT, grown, valg };
+  }
+
+  // The fat of the neck grows sideways and that of the chest, shoulders and upper back upward: offset along their
+  // own normals, the chest and back rose in front of and behind the neck as a lip, a ring like a collar round it.
+  // Fat is one continuous mass there (the head comes to sit on a mound), so the displacement field is blended
+  // over the junction: neighbouring skin moves together and the neck widens with the shoulders.
+  blendNeck(D, iters) {
+    const idx = this.neckFillIdx, w = this.neckFillW, p = this.adjPtr, a = this.adj;
+    const L = this.tmpL || (this.tmpL = new Float32Array(idx.length * 3));
+    for (let it = 0; it < iters; it++) {
+      for (let k = 0; k < idx.length; k++) {
+        const i = idx[k], s = p[i], e = p[i + 1];
+        let x = 0, y = 0, z = 0;
+        for (let j = s; j < e; j++) { const q = a[j] * 3; x += D[q]; y += D[q + 1]; z += D[q + 2]; }
+        const c = 1 / (e - s), f = 0.8 * w[i];
+        L[k * 3] = (x * c - D[i * 3]) * f; L[k * 3 + 1] = (y * c - D[i * 3 + 1]) * f; L[k * 3 + 2] = (z * c - D[i * 3 + 2]) * f;
+      }
+      for (let k = 0; k < idx.length; k++) { const i = idx[k] * 3; D[i] += L[k * 3]; D[i + 1] += L[k * 3 + 1]; D[i + 2] += L[k * 3 + 2]; }
+    }
   }
 
   // Horizontal scale about the body's vertical axis. Head, hands and feet keep their size and only move with

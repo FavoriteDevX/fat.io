@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { loadModel, BodyEngine, buildSubdivision, fitProxy, ageParam, bodyFat, density } from './body.js';
+import { loadModel, BodyEngine, buildSubdivision, fitProxy, ageParam, bodyFat, density, makeFace } from './body.js';
 import { Genitals, PubicHair } from './anatomy.js';
 import { classifyPart, fatAt, PARTS, weightLevel, LEVEL_NAMES } from './parts.js';
 
@@ -42,7 +42,9 @@ const kgFromU = (u) => 20 * Math.pow(50, u / 1000);
 const uFromKg = (kg) => 1000 * Math.log(kg / 20) / Math.log(50);
 
 // ---------------- state ----------------
-const state = { kg: 112, age: 38, sex: 1, cm: 174, autoH: true, tone: 1, ghost: false, under: false, spin: false, view: 'front' };
+const state = { kg: 112, age: 38, sex: 1, cm: 174, autoH: true, tone: 1, face: 7, ghost: false, under: false, spin: false, view: 'front' };
+let faceCache = null;
+const faceOf = (seed) => (faceCache && faceCache.seed === seed ? faceCache : (faceCache = makeFace(seed)));
 
 // ---------------- scene ----------------
 const stage = $('stage');
@@ -97,7 +99,7 @@ vec3 bumpN(vec3 sp, vec3 n, float h, float fd){
   vec3 g=sign(det)*(dh.x*r1+dh.y*r2); return normalize(abs(det)*n-g);
 }`;
 const uCell = { value: 0 }, uDetail = { value: 1 }, uUnder = { value: 0 }, uClothC = { value: new THREE.Color('#2a2f38') }, uVulva = { value: 0 };
-const uHairC = { value: new THREE.Color('#2a1b12') }, uOil = { value: 1 }, uFresh = { value: 1 };
+const uHairC = { value: new THREE.Color('#2a1b12') }, uOil = { value: 1 }, uFresh = { value: 1 }, uKneeBlur = { value: 0 };
 function makeSkin() {
   const m = new THREE.MeshPhysicalMaterial({
     vertexColors: true, roughness: 0.5, metalness: 0, specularIntensity: 0.62,
@@ -106,7 +108,7 @@ function makeSkin() {
   });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uCell = uCell; sh.uniforms.uDetail = uDetail; sh.uniforms.uUnder = uUnder; sh.uniforms.uClothC = uClothC; sh.uniforms.uVulva = uVulva;
-    sh.uniforms.uHairC = uHairC; sh.uniforms.uOil = uOil; sh.uniforms.uFresh = uFresh;
+    sh.uniforms.uHairC = uHairC; sh.uniforms.uOil = uOil; sh.uniforms.uFresh = uFresh; sh.uniforms.uKneeBlur = uKneeBlur;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec3 rest; attribute float cell; attribute float clothD; attribute vec4 fx; varying vec3 vRest; varying float vCell; varying float vCloth; varying vec4 vFx;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRest = rest; vCell = cell; vCloth = clothD; vFx = fx;');
@@ -120,7 +122,9 @@ function makeSkin() {
            reflectedLight.directDiffuse += wrapped * directLight.color * BRDF_Lambert( material.diffuseColor ); }`));
     }
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vRest; varying float vCell; varying float vCloth; varying vec4 vFx; uniform float uCell; uniform float uDetail; uniform float uUnder; uniform vec3 uClothC; uniform float uVulva; uniform vec3 uHairC; uniform float uOil; uniform float uFresh;' + NOISE + `
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRest; varying float vCell; varying float vCloth; varying vec4 vFx; uniform float uCell; uniform float uDetail; uniform float uUnder; uniform vec3 uClothC; uniform float uVulva; uniform vec3 uHairC; uniform float uOil; uniform float uFresh; uniform float uKneeBlur;' + NOISE + `
+// the photo's knee (kneecap, popliteal crease) is stretched round a lymphoedematous leg into a band: blur it away
+float kneeBias(){ return 5.0 * uKneeBlur * exp(-pow((vRest.y + 3.75) / 0.5, 2.0)) * smoothstep(0.25, 0.6, abs(vRest.x)); }
 // stretch marks (striae distensae): wider where the skin stretched more; clustered
 float striae(vec3 r, float k, float fw){
   if (k < 0.01) return 0.0;
@@ -135,6 +139,7 @@ vec3 realP(){ return vRest * vFx.z; }
 float tZone(vec3 r){ return smoothstep(6.5, 6.75, r.y) * smoothstep(1.0, 1.35, r.z) * smoothstep(0.55, 0.22, abs(r.x)); }
 // adult female vulva in rest coordinates (dm): pudendal cleft between the labia majora, from the mons to the perineum
 float vulvaMask(vec3 r){ return uVulva * smoothstep(0.03, -0.07, r.y) * smoothstep(-0.5, -0.4, r.y) * smoothstep(0.38, 0.5, r.z) * smoothstep(0.3, 0.18, abs(r.x)); }`)
+      .replace('#include <map_fragment>', THREE.ShaderChunk.map_fragment.replace('texture2D( map, vMapUv )', 'texture2D( map, vMapUv, kneeBias() )'))
       .replace('#include <color_fragment>', `#include <color_fragment>
       float clothM = uUnder * smoothstep(-0.008, 0.008, vCloth);
       float fwc = length(fwidth(vRest));
@@ -196,7 +201,8 @@ float vulvaMask(vec3 r){ return uVulva * smoothstep(0.03, -0.07, r.y) * smoothst
         if (c > 0.001) { float a = vn(vRest*12.0); float b = vn(vRest*26.0+3.1); cel = -(smoothstep(0.5,0.85,a) + 0.35*smoothstep(0.55,0.9,b)) * c * smoothstep(0.05,0.02,fw); }
         // chronic lymphedema skin (legs, extreme grades): cobblestone relief
         float ly = vFx.y; float lym = 0.0;
-        if (ly > 0.001) { lym = -(pow(abs(vn(vRest*5.0)-0.5)*2.0, 0.6) + 0.4*vn(vRest*13.0)) * ly * smoothstep(0.06,0.025,fw); }
+        // zero-mean relief: a relief with an offset turns the edge of the affected area into a shaded ring
+        if (ly > 0.001) { lym = -(pow(abs(vn(vRest*5.0)-0.5)*2.0, 0.6) - 0.45 + 0.4*(vn(vRest*13.0) - 0.5)) * ly * smoothstep(0.06,0.025,fw); }
         float vm = vulvaMask(vRest), ax = abs(vRest.x);
         float vul = vm * (-0.0045 * exp(-pow(ax / 0.022, 2.0)) + 0.0022 * exp(-pow((ax - 0.075) / 0.05, 2.0)));
         float atro = striae(vRest, vFx.x * (1.0 - clothM), fw);   // striae are slightly depressed (atrophic)
@@ -204,7 +210,7 @@ float vulvaMask(vec3 r){ return uVulva * smoothstep(0.03, -0.07, r.y) * smoothst
         normal = bumpN(-vViewPosition, normal, h, faceDirection);
       }`);
   };
-  m.customProgramCacheKey = () => 'skin-v7';
+  m.customProgramCacheKey = () => 'skin-v9';
   return m;
 }
 const skin = makeSkin();
@@ -314,7 +320,7 @@ function solve(st, kg) {
 
 function shape(st, kg, P) {
   const s = solve(st, kg);
-  const sp = { sex: st.sex, age: ageParam(st.age), f: s.f };
+  const sp = { sex: st.sex, age: ageParam(st.age), f: s.f, face: faceOf(st.face | 0) };
   let info = E.evaluate(sp, P);
   // the table is built in one pass; posing the arms before the fat changes the volume a little: one secant step
   const Vt = s.VL / (1000 * s.k ** 3), V1 = E.volume(P);
@@ -354,6 +360,7 @@ function buildColors(P = coarse, T = 0) {
   const lymphSkin = smooth(2.2, 5.0, Tp);
   const fresh = smooth(60, 25, yrs);           // recent (pink) vs old (silvery) stretch marks
   uFresh.value = smooth(55, 30, yrs);
+  uKneeBlur.value = smooth(2.4, 4.4, Tp);
   const sc = lastSolve ? 1 / lastSolve.k : 10;  // model dm per metre
   for (let i = 0; i < nv; i++) {
     let r = 1, g = 1, bl = 1;
@@ -763,6 +770,7 @@ $('height').addEventListener('input', (e) => { state.cm = +e.target.value; state
 $('autoH').addEventListener('change', (e) => { state.autoH = e.target.checked; bodyChanged(false); });
 $('sexF').addEventListener('click', () => { state.sex = 0; bodyChanged(true); });
 $('sexM').addEventListener('click', () => { state.sex = 1; bodyChanged(true); });
+$('faceNew').addEventListener('click', () => { state.face = (1 + Math.random() * 2147483646) | 0; bodyChanged(true); });
 $('tones').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; state.tone = +b.dataset.i; syncInputs(); if (E) buildColors(coarse, lastSolve ? lastSolve.T : 0); snap(); });
 $('ghost').addEventListener('change', (e) => { state.ghost = e.target.checked; ghostKey = ''; update(); snap(); });
 $('under').addEventListener('change', (e) => { state.under = e.target.checked; if (E) rebuildIndex(); snap(); });
