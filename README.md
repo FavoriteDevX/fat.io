@@ -12,10 +12,11 @@ Drag a slider from **20 kg to 1000 kg** and the body gains or loses fat region b
 - **Photographic skin.** CC0 MakeHuman skin textures for young, middle-aged and older bodies, light and dark, tinted to four tones; procedural pores, cellulite, stretch marks and lymphedema skin relief on top.
 - **Hair, eyebrows, eyelashes and eyes** that are refitted to the head on every change, and grey with age.
 - **Weight is volume.** BMI → body-fat % (Deurenberg) → body density (Siri, two-compartment) → required volume. A per-sex, per-age table of volume against a fat parameter is built on the fly and inverted, so the model's mass stays within about 1% of the requested weight.
-- **Click any body part** for a short card: what that part is, how weight affects it, and live numbers for the current body (estimated fat under the skin at that point, waist, hip, neck, knee load per step). Cards work at every age.
-- **Sex- and age-specific fat distribution.** Android (abdomen, flanks, chest) and gynoid (hips, thighs, buttocks, breasts) patterns in adults. Children and adolescents follow a paediatric pattern: excess fat spreads more evenly under the skin (thighs, buttocks, upper arms, chest, cheeks) instead of the adult male belly-first shape, and their tissue sags less.
-- **Natural posture.** Relaxed elbows, and arms that move away from the body only as far as needed so they never pass into the trunk.
-- **Adult anatomy.** Procedural external genitalia anchored to the body (average dimensions from Veale et al., 2015), pubic hair as individual strands, genital pigmentation, and the "buried penis" effect of a thick suprapubic fat pad in severe obesity.
+- **Click any body part** for a short card: what that part is, what happens to it at the current weight level (thin, healthy, overweight, obesity, severe, super and extreme obesity), and live numbers that change with every kilo (estimated fat under the skin at that point, waist, hip, neck, knee load per step, kilos above a healthy weight). Cards work at every age.
+- **Sex- and age-specific fat distribution.** Android (abdomen, flanks, chest) and gynoid (hips, thighs, buttocks, breasts) patterns in adults. Children follow a paediatric pattern: excess fat spreads more evenly under the skin (thighs, buttocks, upper arms, chest, cheeks) instead of the adult male belly-first shape, and young children's tissue sags less. Adolescents with severe obesity get an abdominal apron like adults, as reported in bariatric cohorts. The extreme child presets were checked against publicly reported cases (for example a 14-year-old at 237 kg and BMI 92, and a 10-year-old at about 190 kg).
+- **Natural posture.** Relaxed elbows; arms rest against the trunk, moving out only as far as the fat of the arm can be pressed against it, with the elbows turned in so the forearms rest on the hips. Severe obesity brings knock knees (genu valgum), more marked in children.
+- **Belly shape.** Visceral fat pushes the whole front of the abdomen out, from the sternum to the pubis (rounder and higher in men), instead of a ball under the navel.
+- **Adult anatomy.** Procedural external genitalia anchored to the body (average dimensions from Veale et al., 2015), pubic hair as individual strands that grey as a salt-and-pepper mix with age, genital pigmentation, and the "buried penis" effect of a thick suprapubic fat pad in severe obesity.
 - **Extreme obesity, as described in clinical literature.** Abdominal apron (pannus) down to the knees at the highest grades, "double belly", back and flank rolls, double chin and nape roll, column-shaped legs with an ankle cuff (lymphedema), medial thigh and knee fat pads, stretch marks, acanthosis nigricans, intertrigo in deep folds and stasis darkening on the lower legs.
 - **Thinness too.** Below average weight the body follows MakeHuman's minimum-weight targets, down to an anatomical minimum where the skeleton and organs cannot shrink further.
 - **Metrics.** BMI and WHO class (IOTF cut-offs under 18), body-fat %, fat and lean mass, waist and hip measured on the mesh, waist-to-height and waist-to-hip ratios, healthy-weight range, WHO/NIH comorbidity risk and body volume.
@@ -83,7 +84,8 @@ python3 tools/textures.py path/to/system_assets path/to/makehuman/data assets/te
 - All bodies share one base mesh and texture set, so faces and proportions are generic.
 - It is not a photograph of a real person and cannot be identical to one: the body is a statistical mesh shaped by rules, not a 3D scan. Genitals and pubic hair are procedural approximations.
 - "Fat under the skin" on the cards is an estimate from body fat %, region and the model's fat layer, not a measurement.
-- Known artefacts: above roughly 500 kg the lumbar roll forms a ledge that is too straight, and the neck of very heavy bodies looks like a ring. Bodies that cannot exist (for example a small child at several hundred kilos) are widened to reach the requested mass.
+- Known artefacts: above about 700 kg (beyond any recorded human) the arms stand far out from the body and the chest and lower-back folds look like ledges; the neck of very heavy bodies looks like a ring.
+- No photographs of real children were used: the child shapes follow published measurements and clinical descriptions. Bodies that cannot exist (for example a small child at several hundred kilos) are widened to reach the requested mass.
 - Tested in Chromium with software WebGL; performance on phones has not been measured.
 
 ## Content policy
@@ -98,6 +100,9 @@ Adults can be shown without clothes, because body shape is the point of the tool
 - Siri WE. *Body composition from fluid spaces and density.* 1961.
 - NIH/NHLBI. *Clinical Guidelines on the Identification, Evaluation, and Treatment of Overweight and Obesity in Adults* (BMI × waist risk table).
 - Veale D, Miles S, Bramley S, Muir G, Hodsoll J. *Am I normal? A systematic review and construction of nomograms for flaccid and erect penis length and circumference in up to 15 521 men.* BJU Int 2015.
+- Kutzner I et al. *Loading of the knee joint during activities of daily living measured in vivo in five subjects.* J Biomech 2010 (knee load while walking ≈ 2.6 × body weight).
+- Pannus in adolescents at bariatric surgery (198 of 217): <https://pmc.ncbi.nlm.nih.gov/articles/PMC7423629/>.
+- Genu valgum and excess weight in schoolchildren (Santos, Brazil): <https://www.ncbi.nlm.nih.gov/pmc/articles/PMC5737256/>.
 - Messier SP, Gutekunst DJ, Davis C, DeVita P. *Weight loss reduces knee-joint loads in overweight and obese older adults with knee osteoarthritis.* Arthritis Rheum 2005 (about 4 units of knee load per unit of body weight).
 - Chung F et al. *STOP-Bang questionnaire* (neck circumference > 40 cm as a sleep-apnoea screening sign).
 

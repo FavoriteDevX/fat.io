@@ -80,7 +80,7 @@ export class Genitals {
     const inset = 0.22, total = inset + Lv, SN = this.SN, RN = this.R;
     const pos = this.shaft.geometry.attributes.position.array, col = this.shaft.geometry.attributes.color.array;
     let px = R0[0], py = R0[1] + 0.03 * k, pz = R0[2] - inset * k * 0.95;   // start inside the pubic pad
-    const th0 = 0.95, th1 = Math.PI / 2 - 0.1 + 0.05 * older;           // the suspensory ligament turns it down near the root
+    const th0 = 1.2, th1 = Math.PI / 2 - 0.05 + 0.03 * older;           // the suspensory ligament turns it down near the root; flaccid, it hangs almost straight down
     const capL = Math.min(0.17, Lv * 0.55);
     const ds = total / (SN - 1);
     // genital skin is more pigmented than the trunk (melanocyte density), the prepuce tip slightly redder
@@ -89,7 +89,7 @@ export class Genitals {
       const sj = j * ds - inset;                          // < 0 inside the body
       const th = sj < 0 ? 0.25 : th0 + (th1 - th0) * smooth(0, 0.22, sj);
       const ty = -Math.sin(th), tz = Math.cos(th);          // tangent in the y-z plane
-      if (j) { px += 0; py += ty * ds * k; pz += tz * ds * k; }
+      if (j) { px += 0.1 * ds * k * smooth(0.05, 0.5, sj); py += ty * ds * k; pz += tz * ds * k; }   // most hang slightly to one side
       // normal in the sagittal plane (pointing "up/forward" of the curve) and lateral axis
       const ny = tz, nz = -ty;
       const q = clamp((sj - (Lv - capL)) / capL, 0, 1);
@@ -149,7 +149,7 @@ export class Genitals {
 export class PubicHair {
   constructor(scene) {
     this.K = 7;
-    this.mat = new THREE.MeshStandardMaterial({ color: 0x1a120c, roughness: 0.55, metalness: 0, side: THREE.DoubleSide });
+    this.mat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.55, metalness: 0, side: THREE.DoubleSide });
     this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.mat);
     this.mesh.castShadow = false; this.mesh.receiveShadow = true; this.mesh.frustumCulled = false; this.mesh.visible = false;
     scene.add(this.mesh);
@@ -196,21 +196,23 @@ export class PubicHair {
         gx += step * (0.6 + 0.4 * Math.cos(ang)); bx += step * 0.8 * Math.sin(ang); hx += step * (k < 2 ? lift : -0.12 + 0.18 * Math.cos(ang * 1.3));
         hx = Math.max(hx, 0.0004);
       }
-      this.strands.push({ a: triIdx[t], b: triIdx[t + 1], c: triIdx[t + 2], u, v, pts, toMid: 0.25 + 0.4 * r(), w: 0.00032 + 0.0002 * r() });
+      this.strands.push({ a: triIdx[t], b: triIdx[t + 1], c: triIdx[t + 2], u, v, pts, toMid: 0.25 + 0.4 * r(), w: 0.00032 + 0.0002 * r(), grey: r(), shade: 0.8 + 0.4 * r() });
     }
     const S = this.strands.length;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(S * K * 2 * 3), 3));
     g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(S * K * 2 * 3), 3));
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(S * K * 2 * 3), 3));
     const idx = new Uint32Array(S * (K - 1) * 6); let o = 0;
     for (let s = 0; s < S; s++) for (let k = 0; k < K - 1; k++) { const b0 = (s * K + k) * 2; idx.set([b0, b0 + 1, b0 + 2, b0 + 1, b0 + 3, b0 + 2], o); o += 6; }
     g.setIndex(new THREE.BufferAttribute(idx, 1));
     this.mesh.geometry.dispose(); this.mesh.geometry = g;
   }
-  update(fine, fineN, color) {
+  // dark: pigmented hair colour; grey: white hair; greyFrac: share of strands that have turned white (salt and pepper)
+  update(fine, fineN, dark, grey, greyFrac) {
     if (!this.strands) return;
-    this.mat.color.copy(color);
     const P = this.mesh.geometry.attributes.position.array, Nn = this.mesh.geometry.attributes.normal.array, K = this.K;
+    const C = this.mesh.geometry.attributes.color.array;
     let o = 0;
     for (const st of this.strands) {
       const { a, b, c, u, v } = st, w0 = 1 - u - v;
@@ -229,9 +231,11 @@ export class PubicHair {
         P[o] = x + bx * hw; P[o + 1] = y + by * hw; P[o + 2] = z + bz * hw;
         P[o + 3] = x - bx * hw; P[o + 4] = y - by * hw; P[o + 5] = z - bz * hw;
         Nn[o] = Nn[o + 3] = nx; Nn[o + 1] = Nn[o + 4] = ny; Nn[o + 2] = Nn[o + 5] = nz;
+        const cc = st.grey < greyFrac ? grey : dark, sh = st.grey < greyFrac ? 1 : st.shade;
+        C[o] = C[o + 3] = cc.r * sh; C[o + 1] = C[o + 4] = cc.g * sh; C[o + 2] = C[o + 5] = cc.b * sh;
         o += 6;
       }
     }
-    const g = this.mesh.geometry; g.attributes.position.needsUpdate = true; g.attributes.normal.needsUpdate = true; g.computeBoundingSphere();
+    const g = this.mesh.geometry; g.attributes.position.needsUpdate = true; g.attributes.normal.needsUpdate = true; g.attributes.color.needsUpdate = true; g.computeBoundingSphere();
   }
 }

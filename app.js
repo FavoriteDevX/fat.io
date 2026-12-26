@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { loadModel, BodyEngine, buildSubdivision, fitProxy, ageParam, bodyFat, density } from './body.js';
 import { Genitals, PubicHair } from './anatomy.js';
-import { classifyPart, fatAt, PARTS } from './parts.js';
+import { classifyPart, fatAt, PARTS, weightLevel, LEVEL_NAMES } from './parts.js';
 
 {
 const $ = (id) => document.getElementById(id);
@@ -268,7 +268,16 @@ function solve(st, kg) {
 
 function shape(st, kg, P) {
   const s = solve(st, kg);
-  const info = E.evaluate({ sex: st.sex, age: ageParam(st.age), f: s.f }, P);
+  const sp = { sex: st.sex, age: ageParam(st.age), f: s.f };
+  let info = E.evaluate(sp, P);
+  // the table is built in one pass; posing the arms before the fat changes the volume a little: one secant step
+  const Vt = s.VL / (1000 * s.k ** 3), V1 = E.volume(P);
+  if (!s.clampLo && !s.clampHi && Math.abs(V1 / Vt - 1) > 0.004) {
+    const { fs, vs } = table(st.sex, st.age);
+    let i = 1; while (i < fs.length - 1 && fs[i] < s.f) i++;
+    const slope = (vs[i] - vs[i - 1]) / (fs[i] - fs[i - 1]);
+    if (slope > 0) { sp.f = s.f + (Vt - V1) / slope; info = E.evaluate(sp, P); s.f = sp.f; }
+  }
   const [lo] = E.bounds(P);
   const Vm = E.volume(P) * s.k ** 3 * 1000;
   return { ...s, ...info, lo, modelKg: (Vm - s.air) * s.rho };
@@ -310,7 +319,7 @@ function buildColors(P = coarse, T = 0) {
       // acanthosis nigricans: nape, armpits, groin
       const nape = F.neck[i] * smooth(0.0, -0.3, z) + F.head[i] * smooth(6.4, 6.0, y) * smooth(-0.2, -0.5, z);
       const axil = (F.upperarm[i] * F.chest[i]) * 4;
-      const groin = F.thigh[i] * F.pelvis[i] * 4;
+      const groin = F.thigh[i] * F.pelvis[i] * 4 * smooth(1.3, 0.55, Math.abs(x)) * smooth(-0.35, 0.1, restN ? restN[i * 3 + 2] : 0);   // inguinal crease only, not a ring round the hips
       const an = clamp(nape + axil + groin, 0, 1) * acan * (0.6 + 0.4 * hash3(x * 3, y * 3, z * 3));
       r *= 1 - 0.3 * an; g *= 1 - 0.38 * an; bl *= 1 - 0.42 * an;
       // ochre stasis dermatitis on the legs (lymphedema / venous insufficiency)
@@ -442,7 +451,8 @@ function updateAnatomy(s, W) {
   pubic.mesh.visible = nude;
   if (nude) {
     if (pubic.sex !== state.sex) pubic.build(fineRest, SD.idx[0], state.sex);
-    pubic.update(fine, fineN, hairColor().lerp(lin('#140d09'), 0.35 * (1 - smooth(45, 80, state.age))));
+    // body hair greys later and less than scalp hair: a growing share of white strands among pigmented ones
+    pubic.update(fine, fineN, lin(state.tone >= 2 ? '#120c09' : '#2a1b12'), lin('#bdb8b0'), 0.7 * smooth(45, 88, state.age));
   }
 }
 let lastAnatomy = null;
@@ -514,15 +524,20 @@ function pickAt(cx, cy) {
 }
 function fillCard() {
   const P = PARTS[card.key], s = lastSolve; if (!P || !s) return;
+  // adult-equivalent BMI: children are scaled to the IOTF lines that join BMI 25 at age 18
+  const bmiEq = state.age >= 18 ? s.bmi : s.bmi * 25 / iotf('OW', Math.max(2, state.age), state.sex);
+  const lvl = weightLevel(bmiEq), hk = healthyKg();
   const ctx = {
-    sex: state.sex, age: state.age, kg: state.kg, cm: state.cm, bf: s.bf, bmi: s.bmi,
+    sex: state.sex, age: state.age, kid: state.age < 18, kg: state.kg, cm: state.cm, bf: s.bf, bmi: s.bmi, bmiEq, lvl, kgOver: Math.max(0, state.kg - hk),
     fatCm: fatAt(E, card.ci, s, state.sex),
     waist: E.girth(coarse, E.waistRing) * s.k * 100, hip: E.girth(coarse, E.hipRing) * s.k * 100,
-    neck: E.girth(coarse, neckRing) * s.k * 100, healthyKg: healthyKg(), penis: lastAnatomy,
+    neck: E.girth(coarse, neckRing) * s.k * 100, healthyKg: hk, penis: lastAnatomy,
   };
   $('cardT').textContent = P.name;
-  $('cardD').textContent = P.text(ctx);
+  $('cardL').textContent = `${fmt(state.kg, state.kg < 100 ? 1 : 0)} kg · ${LEVEL_NAMES[lvl]}`;
+  $('cardD').textContent = P.base(ctx) + ' ' + P.lv(ctx)[lvl];
   const facts = P.facts(ctx);
+  if (ctx.kgOver >= 0.5) facts.push({ label: 'Above a healthy weight', value: `${fmt(ctx.kgOver, 0)} kg` });
   $('cardF').innerHTML = facts.map(f => `<dt>${esc(f.label)}</dt><dd>${esc(f.value)}</dd>`).join('');
   $('cardF').hidden = !facts.length;
 }
@@ -867,7 +882,7 @@ loadModel('assets/model.json', (got, total) => {
   }).catch((e) => console.warn('textures', e));
   camera.position.copy(camAnim.to); controls.target.copy(camAnim.tt); camAnim = null;
   $('load').remove();
-  window.__fatio = { pickAt, card: () => card.key && { key: card.key, title: $('cardT').textContent, text: $('cardD').textContent, facts: $('cardF').textContent }, state, set(o) { Object.assign(state, o); bodyChanged(true); apply(); frame(true); if (camAnim) { camera.position.copy(camAnim.to); controls.target.copy(camAnim.tt); camAnim = null; } }, E, info: () => lastSolve, camera, controls, mesh };
+  window.__fatio = { pickAt, card: () => card.key && { key: card.key, title: $('cardT').textContent, level: $('cardL').textContent, text: $('cardD').textContent, facts: $('cardF').textContent }, state, set(o) { Object.assign(state, o); bodyChanged(true); apply(); frame(true); if (camAnim) { camera.position.copy(camAnim.to); controls.target.copy(camAnim.tt); camAnim = null; } }, E, info: () => lastSolve, camera, controls, mesh };
 }).catch((err) => {
   $('loadTxt').textContent = 'Could not load the 3D model: ' + err.message;
   console.error(err);

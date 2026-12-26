@@ -122,7 +122,7 @@ export class BodyEngine {
 
     // rest normals (for the gravitational sag weights)
     const rn = new Float32Array(nv * 3);
-    this.vertexNormals(base, rn); this.smoothVec(rn, 4);
+    this.vertexNormals(base, rn); this.smoothVec(rn, 4); this.restN = rn;
     // eye centres
     const cen = (g) => { const s = [0, 0, 0]; const ids = new Set(m.quads[g]); for (const i of ids) for (let k = 0; k < 3; k++) s[k] += base[i * 3 + k]; return s.map(v => v / ids.size); };
     const eL = cen('l-eye'), eR = cen('r-eye');
@@ -131,6 +131,9 @@ export class BodyEngine {
     this.phiM = new Float32Array(nv); this.phiF = new Float32Array(nv); this.phiC = new Float32Array(nv);
     this.sagW = new Float32Array(nv); this.fwdW = new Float32Array(nv);
     this.cellW = new Float32Array(nv);
+    // abdominal dome: visceral fat pushes the whole front of the abdomen out (xiphoid to pubis, widest at the navel),
+    // not a ball under the navel. Men: higher and rounder ("apple"); women: lower.
+    this.domeM = new Float32Array(nv); this.domeF = new Float32Array(nv);
     const regs = Object.keys(FAT.male);
     const keepA = new Float32Array(nv), jowlA = new Float32Array(nv);
     for (let i = 0; i < nv; i++) {
@@ -150,15 +153,21 @@ export class BodyEngine {
       this.phiM[i] = pm; this.phiF[i] = pf;
       const front = clamp(nz, 0, 1);
       // abdominal apron (pannus): the lower belly drops and projects
-      const belly = smooth(-0.6, 0.9, y) * smooth(3.3, 1.2, y) * front * (1 - F.thigh[i]) * smooth(1.9, 0.6, Math.abs(x));
+      const belly = smooth(-0.6, 0.9, y) * smooth(3.3, 1.2, y) * front * (1 - F.thigh[i]) * smooth(2.5, 1.0, Math.abs(x));
+      {
+        const tor = clamp(1 - F.armL[i] - F.armR[i] - F.thigh[i] - F.head[i] - F.neck[i], 0, 1), fr = smooth(-0.15, 0.45, nz);
+        this.domeM[i] = tor * fr * Math.exp(-(((y - 2.25) / 1.15) ** 2)) * Math.exp(-((x / 1.45) ** 4));
+        this.domeF[i] = tor * fr * Math.exp(-(((y - 1.4) / 0.95) ** 2)) * Math.exp(-((x / 1.3) ** 4));
+      }
       // breasts, underside of the upper arm, buttocks and flanks
       const breast = F.breast[i];
       const back = clamp(-nz, 0, 1);
-      const butt = smooth(-1.4, -0.2, y) * smooth(1.4, 0.2, y) * back * (1 - F.thigh[i] * 0.5) * (0.35 + 0.65 * Math.exp(-(((Math.abs(x) - 0.75) / 0.5) ** 2)));  // sags on the buttocks, not on the sacrum
+      const butt = smooth(-1.4, -0.2, y) * smooth(2.8, 0.2, y) * back * (1 - F.thigh[i] * 0.5) * (0.35 + 0.65 * Math.exp(-(((Math.abs(x) - 0.75) / 0.5) ** 2)));  // sags on the buttocks, not on the sacrum
       const wing = F.upperarm[i] * clamp(-ny * 0.6 + 0.4, 0, 1);
       const flank = (F.abdomen[i] + F.pelvis[i]) * smooth(0.9, 1.8, Math.abs(x)) * 0.5;
-      this.sagW[i] = belly * 0.9 + breast * 0.75 + butt * 0.35 + wing * 0.45 + flank * 0.3;
-      this.fwdW[i] = belly * 0.55 + breast * 0.15;
+      const lowBack = back * smooth(4.2, 1.0, y) * smooth(-1.0, 0.5, y) * (1 - F.thigh[i]);   // the whole lower back settles a little (no lumbar shelf)
+      this.sagW[i] = belly * 0.9 + breast * 0.75 + butt * 0.35 + wing * 0.45 + flank * 0.3 + lowBack * 0.12;
+      this.fwdW[i] = belly * (0.25 + 0.3 * smooth(0.3, 1.6, y)) + breast * 0.15;   // the lower edge drops more than it projects (no beak)
       // cellulite: mostly the back and outer thighs and the buttocks, little on the front of the thigh
       const sideBack = clamp(0.55 - nz + 0.5 * Math.abs(rn[i * 3]), 0, 1);
       this.cellW[i] = clamp(F.thigh[i] * smooth(-4.5, -1, y) * (0.25 + 0.75 * sideBack) + butt + F.pelvis[i] * back * 0.6 + belly * 0.25, 0, 1);
@@ -203,9 +212,11 @@ export class BodyEngine {
       add(2, y - (1.82 + 0.12 * (ax / 1.4) ** 2), 0.15, torso * front * smooth(1.7, 1.0, ax) * 0.7);
       // inframammary / pectoral crease
       add(1, y - (3.38 + 0.2 * ((ax - 0.95) / 0.8) ** 2), 0.15, torso * front * smooth(0.15, 0.4, ax) * smooth(2.0, 1.5, ax) * 0.55);
+      // sternal tether: the chest fat of very heavy men hangs as two lobes, not one band across the chest
+      add(1, ax, 0.2, torso * front * smooth(2.9, 3.4, y) * smooth(5.1, 4.5, y) * 0.3);
       // back and flank rolls (below the shoulder blades, at the waist, above the iliac crest)
       const backRoll = torso * backS * smooth(0.8, 1.2, y) * smooth(4.0, 3.6, y) * smooth(2.3, 1.4, ax);
-      [[3.3, 0.4], [2.35, 0.5], [1.45, 0.6]].forEach(([yc, k]) => add(2, y - (yc - 0.18 * (ax / 1.5) ** 2), 0.15, backRoll * k));
+      [[3.3, 0.4], [2.35, 0.45], [1.5, 0.32]].forEach(([yc, k]) => add(2, y - (yc - 0.5 * (ax / 1.5) ** 2), 0.16, backRoll * k * smooth(2.0, 1.1, ax)));
       // spinal groove
       add(2, ax, 0.22, torso * smooth(-0.5, -0.8, nz) * smooth(1.7, 2.2, y) * smooth(4.6, 4.0, y) * 0.3);
       // double chin (front) and nape roll
@@ -239,7 +250,9 @@ export class BodyEngine {
     this.tmpN2 = new Float32Array(nv * 3);
     // arm posing: forearm+hand weights per side, hand vertices, and sample points for the trunk collision test
     this.foreW = [new Float32Array(nv), new Float32Array(nv)];
-    this.handIdx = [[], []]; this.armSamples = [[], []]; this.obstacle = [];
+    this.handIdx = [[], []]; this.armSamples = [[], []]; this.upSamples = [[], []]; this.obstacle = [];
+    this.shinW = [new Float32Array(nv), new Float32Array(nv)];
+    const jS = [this.jointCenter(base, 'l-shoulder'), this.jointCenter(base, 'r-shoulder')], jE = [this.jointCenter(base, 'l-elbow'), this.jointCenter(base, 'r-elbow')];
     for (let i = 0; i < nv; i++) {
       if (!this.isBody[i]) continue;
       const side = base[i * 3] > 0 ? 0 : 1, arm = side ? F.armR[i] : F.armL[i];
@@ -249,6 +262,13 @@ export class BodyEngine {
         // allowed overlap (dm): the soft forearm may press a little on the trunk, the hand may not
         this.armSamples[side].push(i, 0.1 * F.forearm[i]);
       }
+      if (arm > 0.95 && F.upperarm[i] > 0.6 && (i % 2 === 0)) {
+        const a = jS[side], b = jE[side], L2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2 + (b[2] - a[2]) ** 2;
+        const t = ((base[i * 3] - a[0]) * (b[0] - a[0]) + (base[i * 3 + 1] - a[1]) * (b[1] - a[1]) + (base[i * 3 + 2] - a[2]) * (b[2] - a[2])) / L2;
+        if (t > 0.45) this.upSamples[side].push(i);
+      }
+      const leg = side ? F.legR[i] : F.legL[i];
+      this.shinW[side][i] = Math.min(1, F.shin[i] + F.foot[i]) * leg;
       if (F.armL[i] + F.armR[i] < 0.02 && F.head[i] < 0.5 && (i % 2 === 0)) this.obstacle.push(i);
     }
     this.envR = new Float32Array(160 * 48);
@@ -287,10 +307,12 @@ export class BodyEngine {
     }
   }
 
-  // Abduct each arm just enough that it does not pass into the trunk or thighs.
+  // Arms rest against the body instead of floating: (1) the shoulder abducts only until the lower half of the
+  // upper arm presses on the trunk by about the depth its fat can compress; (2) the elbow then turns the forearm
+  // toward the body until it rests on the hip or thigh, or away from it if it would pass through.
   // The obstacle is the outer envelope of the non-arm body in polar bins around the trunk axis.
-  clearArms(P, maxTh = 0.7) {
-    const nv = this.nv, NB = 48, YB = 160, y0 = -9, dy = 0.1, env = this.envR;
+  clearArms(P, allowU = 0.12, maxTh = 1.15) {
+    const NB = 48, YB = 160, y0 = -9, dy = 0.1, env = this.envR;
     env.fill(0);
     let cz = 0; for (const i of this.obstacle) cz += P[i * 3 + 2]; cz /= this.obstacle.length;
     for (const i of this.obstacle) {
@@ -306,23 +328,31 @@ export class BodyEngine {
       for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const v = env[(yb + a) * NB + ((ab + b + NB) % NB)]; if (v > r) r = v; }
       return r;
     };
-    const out = [0, 0];
-    for (const side of [0, 1]) {
-      const c = this.jointCenter(P, side ? 'r-shoulder' : 'l-shoulder'), S = this.armSamples[side], sg = side ? -1 : 1;
-      let th = 0;
-      for (; th < Math.min(0.7, maxTh); th += 0.02) {
-        const cs = Math.cos(sg * th), sn = Math.sin(sg * th);
-        let bad = 0;
-        for (let k = 0; k < S.length; k += 2) {
-          const i = S[k], x = P[i * 3] - c[0], y = P[i * 3 + 1] - c[1];
-          const rx = cs * x - sn * y + c[0], ry = sn * x + cs * y + c[1], z = P[i * 3 + 2];
-          const r = Math.hypot(rx, z - cz), e = look(rx, ry, z);
-          if (e && r < e - S[k + 1]) { bad++; if (bad > 2) break; }
-        }
-        if (bad <= 2) break;
+    // number of samples (index list, optional per-sample allowance) inside the envelope after rotating by ang about c
+    const inside = (S, stride, allow, c, ang, lim) => {
+      const cs = Math.cos(ang), sn = Math.sin(ang); let bad = 0;
+      for (let k = 0; k < S.length; k += stride) {
+        const i = S[k], x = P[i * 3] - c[0], y = P[i * 3 + 1] - c[1];
+        const rx = cs * x - sn * y + c[0], ry = sn * x + cs * y + c[1], z = P[i * 3 + 2];
+        const e = look(rx, ry, z);
+        if (e && Math.hypot(rx, z - cz) < e - (stride === 2 ? S[k + 1] : allow)) { if (++bad > lim) return bad; }
       }
+      return bad;
+    };
+    const out = [0, 0, 0, 0];
+    for (const side of [0, 1]) {
+      const sg = side ? -1 : 1, c = this.jointCenter(P, side ? 'r-shoulder' : 'l-shoulder');
+      const U = this.upSamples[side], S = this.armSamples[side], limU = Math.max(2, U.length * 0.04 | 0);
+      let th = 0;
+      while (th < maxTh && inside(U, 1, allowU, c, sg * th, limU) > limU) th += 0.02;
       if (th > 0) this.rotateZ(P, side ? 'armR' : 'armL', c, sg * th);
-      out[side] = th;
+      // elbow: outward until the forearm clears, else inward until it touches (at most ~25°)
+      const ce = this.jointCenter(P, side ? 'r-elbow' : 'l-elbow');
+      let ph = 0;
+      if (inside(S, 2, 0, ce, 0, 2) > 2) { while (ph < 0.9 && inside(S, 2, 0, ce, sg * ph, 2) > 2) ph += 0.02; }
+      else { while (ph > -0.44 && inside(S, 2, 0, ce, sg * (ph - 0.02), 0) === 0) ph -= 0.02; }
+      if (ph) this.rotateZ(P, this.foreW[side], ce, sg * ph);
+      out[side] = th; out[side + 2] = ph;
     }
     return out;
   }
@@ -428,7 +458,7 @@ export class BodyEngine {
   }
   rotateZ(P, field, c, ang) {
     if (!ang) return;
-    const cs = Math.cos(ang), sn = Math.sin(ang), w = this.m.fields[field];
+    const cs = Math.cos(ang), sn = Math.sin(ang), w = typeof field === 'string' ? this.m.fields[field] : field;
     for (let i = 0; i < this.nv; i++) {
       const wi = w[i]; if (!wi) continue;
       const x = P[i * 3] - c[0], y = P[i * 3 + 1] - c[1];
@@ -438,7 +468,16 @@ export class BodyEngine {
   }
 
   // s: {sex: 0|1 (1 = male), age: 0..1 (MakeHuman parameter), f: fat (0 thin, .5 average, 1 MakeHuman obese, >1 excess)}
+  // Two passes: the first finds how far the arms must move to rest against the fattened trunk; the second poses
+  // them first and grows the fat around the posed arms, so the chest is not dragged along with a raised arm.
   evaluate(s, out) {
+    if (s.fast || s.noCollide || s.pose) return this.evaluate1(s, out);
+    const r = this.evaluate1({ ...s, fast: true }, out);
+    if (!r.clear.some(v => Math.abs(v) > 0.03)) return r;
+    return this.evaluate1({ ...s, pose: r.clear }, out);
+  }
+
+  evaluate1(s, out) {
     const m = this.m, nv = this.nv;
     out.set(m.base);
     const G = s.sex, A = ageVals(s.age), f = s.f;
@@ -478,7 +517,7 @@ export class BodyEngine {
     const pre = smooth(0.62, 1.0, f);
     this.addT(out, 'doublechin', Math.min(1, pre * 0.5 + cap(e, 1.0) * 0.6) * adult);   // the rest of the double chin comes from the fat layer (avoids a “beak”)
     this.addT(out, 'cheeks', pre * 0.35 + cap(e, 0.9) * 0.8);
-    this.addT(out, 'stomachtone', A.old * 0.5 + pre * 0.3 + cap(e, 0.6) * 0.5);
+    this.addT(out, 'stomachtone', (A.old * 0.5 + pre * 0.3 + cap(e, 0.6) * 0.5) * (G ? 0.4 : 1));   // men: firm visceral belly, little hanging
     if (lean) { // extreme thinness: cheeks and buttocks hollow out
       this.addT(out, 'cheeks', -cap(lean, 1) * 0.9);
       this.addT(out, 'buttocks', -cap(lean, 1) * 0.8);
@@ -492,7 +531,7 @@ export class BodyEngine {
       // children: much less of the forward "belly ball", more thighs, buttocks, arms, chest and neck
       const kb = 0.2 + 0.8 * grown * grown, kp = 1 + 0.4 * uC;
       this.addT(out, 'waist', ex(1.2, (0.75 + 0.3 * male) * (0.55 + 0.45 * grown)));
-      this.addT(out, 'pregnant', ex(1.1, (0.55 + 0.35 * male) * kb * kb));
+      this.addT(out, 'pregnant', ex(1.1, (0.45 - 0.17 * male) * kb * kb));   // only a little: alone it makes a ball under the navel
       this.addT(out, 'hips', ex(1.2, (0.55 + 0.45 * female) * kp));
       this.addT(out, 'buttocks', ex(1.0, (0.5 + 0.5 * female) * kp));
       this.addT(out, 'thigh', ex(1.2, (0.6 + 0.35 * female) * kp));
@@ -510,6 +549,17 @@ export class BodyEngine {
       this.addT(out, 'torsodepth', ex(1.2, 0.35 * (0.6 + 0.4 * grown)));
       this.addT(out, 'hipwide', ex(1.0, 0.25 + 0.25 * female));
     }
+    {
+      // abdominal dome (dm at its peak): starts with overweight, larger in men and with age (visceral fat)
+      const dA = (0.62 * G + 0.28 * fem) * (cap(e, 1.6) * (0.75 + 0.45 * A.old) + pre * 0.12 * G) * (0.2 + 0.8 * grown * grown);
+      if (dA > 0) {
+        const W = G ? this.domeM : this.domeF, rn = this.restN;
+        for (let i = 0; i < nv; i++) {
+          const w = W[i] * dA; if (!w) continue;
+          out[i * 3] += w * 0.45 * rn[i * 3]; out[i * 3 + 1] -= w * 0.06; out[i * 3 + 2] += w;
+        }
+      }
+    }
     // fat layer (thickness in dm, growing without a ceiling) + posture
     // children: the even layer starts right away (their excess is mostly subcutaneous all over), adults after e = 0.25
     const e0 = 0.25 * grown, kT = 0.62 * (1 + 1.3 * uC);
@@ -520,16 +570,29 @@ export class BodyEngine {
     const T = Math.min(Traw, tmax), X = Math.max(0, Traw - tmax);
     // arms: relaxed posture (closer to the body) at low weights; torso and arm fat push them out
     const down = 0.42 * (1 - smooth(1.15, 2.9, f)) + 0.14 * (1 - smooth(1.5, 4.5, Math.max(0, T)));
-    const arm = clamp(0.04 * cap(e, 1.5) + (0.05 + 0.04 * smooth(1.5, 4, T) + 0.045 * fem) * Math.max(0, T), 0, 1.0) - down;
+    const arm = 0.05 * cap(e, 1.5) + 0.02 * fem * Math.max(0, T) - down;   // contact with the trunk does the rest (clearArms)
     const leg = clamp(0.035 * cap(e, 2) + 0.012 * Math.max(0, T), 0, 0.16);
     this.relaxElbows(out);
     if (arm) {
       this.rotateZ(out, 'armL', this.jointCenter(out, 'l-shoulder'), arm);
       this.rotateZ(out, 'armR', this.jointCenter(out, 'r-shoulder'), -arm);
     }
+    if (s.pose) {   // contact pose found by the first pass: shoulders, then elbows
+      const [tl, tr, pl, pr] = s.pose;
+      this.rotateZ(out, 'armL', this.jointCenter(out, 'l-shoulder'), tl);
+      this.rotateZ(out, 'armR', this.jointCenter(out, 'r-shoulder'), -tr);
+      this.rotateZ(out, this.foreW[0], this.jointCenter(out, 'l-elbow'), pl);
+      this.rotateZ(out, this.foreW[1], this.jointCenter(out, 'r-elbow'), -pr);
+    }
     if (leg) {
       this.rotateZ(out, 'legL', this.jointCenter(out, 'l-upper-leg'), leg);
       this.rotateZ(out, 'legR', this.jointCenter(out, 'r-upper-leg'), -leg);
+    }
+    // knock knees (genu valgum): frequent in severe childhood obesity, also in adults; knees in, feet out
+    const valg = clamp((0.02 + 0.035 * uC) * Math.max(0, T), 0, 0.05 + 0.07 * uC);
+    if (valg > 0) {
+      this.rotateZ(out, this.shinW[0], this.jointCenter(out, 'l-knee'), valg);
+      this.rotateZ(out, this.shinW[1], this.jointCenter(out, 'r-knee'), -valg);
     }
     let pubicT = 0;   // suprapubic fat-pad thickness (dm), drives the buried-penis effect
     if (T !== 0) {
@@ -537,7 +600,7 @@ export class BodyEngine {
       this.vertexNormals(out, n); this.smoothVec(n, 5 + Math.min(10, Math.round(aT * 2)));
       const phi = G ? this.phiM : this.phiF, head = m.fields.head;
       // children's tissue is firmer: less apron and fewer drops; adults: apron down to the knees at grade 5
-      const sagK = (0.25 + 0.5 * smooth(0, 3.5, T)) * (0.45 + 0.55 * clamp(adult, 0, 1));
+      const sagK = (0.25 + 0.5 * smooth(0, 3.5, T)) * (0.45 + 0.55 * clamp(adult / 0.35, 0, 1));
       const phiS = G ? this.phiMs : this.phiFs, ly = 0.6 * smooth(1.2, 4.5, T), lymph = this.lymph;
       D.fill(0);
       const isPub = this.isPubic || (this.isPubic = (() => { const a = new Uint8Array(nv); for (const i of this.monsIdx) a[i] = 1; return a; })());
@@ -572,9 +635,9 @@ export class BodyEngine {
       }
       for (let i = 0; i < nv * 3; i++) out[i] += D[i];
     }
-    const clear = s.noCollide ? [0, 0] : this.clearArms(out, Math.max(0, 0.9 - Math.max(0, arm)));
+    const clear = s.pose ? s.pose : s.noCollide ? [0, 0, 0, 0] : this.clearArms(out, 0.1 + 0.2 * Math.max(0, T) * sz, Math.max(0, 1.15 - Math.max(0, arm)));
     if (X > 0) this.inflate(out, 1 + 0.085 * X + 0.004 * X * X);
-    return { T, X, arm, leg, e, clear, sz, pubicT, grown };
+    return { T, X, arm, leg, e, clear, sz, pubicT, grown, valg };
   }
 
   // Horizontal scale about the body's vertical axis. Head, hands and feet keep their size and only move with
@@ -642,7 +705,7 @@ export class BodyEngine {
     for (let f = -3; f < 0; f += 0.25) fs.push(f);
     for (let f = 0; f < 1; f += 0.1) fs.push(f);
     for (let e = 0; e <= 14.0001; e += e < 1 ? 0.2 : e < 4 ? 0.5 : 1) fs.push(1 + e);
-    const vs = fs.map(f => { this.evaluate({ sex, age, f }, P); return this.volume(P); });
+    const vs = fs.map(f => { this.evaluate({ sex, age, f, fast: true }, P); return this.volume(P); });
     for (let i = 1; i < vs.length; i++) vs[i] = Math.max(vs[i], vs[i - 1] + 1e-6);
     return { sex, age, H, fs, vs };
   }

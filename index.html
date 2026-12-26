@@ -53,6 +53,7 @@ header .sub{color:var(--mute);font-size:14px}
 #card{position:absolute;z-index:4;width:min(300px,calc(100% - 24px));padding:14px 16px 12px;border-radius:14px;background:color-mix(in srgb,var(--bg) 90%,transparent);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border:1px solid var(--line);box-shadow:0 12px 32px rgba(0,0,0,.18);font-size:14px;line-height:1.45}
 #card h3{margin:0 28px 4px 0;font:700 18px/1.2 "Space Grotesk",Inter,sans-serif}
 #card p{color:var(--ink)}
+#cardL{margin:0 0 6px;font-size:12px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--mute)}
 #card dl{display:grid;grid-template-columns:1fr auto;gap:3px 12px;margin:10px 0 0;padding-top:8px;border-top:1px solid var(--line);font-size:13px}
 #card dt{color:var(--mute)}#card dd{margin:0;text-align:right;font-weight:600;font-variant-numeric:tabular-nums}
 #cardX{position:absolute;right:6px;top:6px;width:30px;height:30px;border:0;background:none;border-radius:8px;font-size:20px;line-height:1;cursor:pointer;color:var(--mute)}
@@ -153,6 +154,7 @@ footer a{color:inherit}
   <div id="card" role="dialog" aria-labelledby="cardT" aria-live="polite" hidden>
     <button id="cardX" type="button" aria-label="Close">×</button>
     <h3 id="cardT"></h3>
+    <div id="cardL"></div>
     <p id="cardD"></p>
     <dl id="cardF"></dl>
   </div>
