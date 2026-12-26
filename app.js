@@ -97,16 +97,18 @@ vec3 bumpN(vec3 sp, vec3 n, float h, float fd){
   vec3 g=sign(det)*(dh.x*r1+dh.y*r2); return normalize(abs(det)*n-g);
 }`;
 const uCell = { value: 0 }, uDetail = { value: 1 }, uUnder = { value: 0 }, uClothC = { value: new THREE.Color('#2a2f38') }, uVulva = { value: 0 };
+const uHairC = { value: new THREE.Color('#2a1b12') }, uOil = { value: 1 }, uFresh = { value: 1 };
 function makeSkin() {
   const m = new THREE.MeshPhysicalMaterial({
-    vertexColors: true, roughness: 0.52, metalness: 0, specularIntensity: 0.5,
+    vertexColors: true, roughness: 0.5, metalness: 0, specularIntensity: 0.62,
     sheen: 0.3, sheenRoughness: 0.55, sheenColor: new THREE.Color(0.8, 0.45, 0.38),
-    clearcoat: 0.05, clearcoatRoughness: 0.6,
+    clearcoat: 0.06, clearcoatRoughness: 0.42,
   });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uCell = uCell; sh.uniforms.uDetail = uDetail; sh.uniforms.uUnder = uUnder; sh.uniforms.uClothC = uClothC; sh.uniforms.uVulva = uVulva;
+    sh.uniforms.uHairC = uHairC; sh.uniforms.uOil = uOil; sh.uniforms.uFresh = uFresh;
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec3 rest; attribute float cell; attribute float clothD; attribute vec2 fx; varying vec3 vRest; varying float vCell; varying float vCloth; varying vec2 vFx;')
+      .replace('#include <common>', '#include <common>\nattribute vec3 rest; attribute float cell; attribute float clothD; attribute vec4 fx; varying vec3 vRest; varying float vCell; varying float vCloth; varying vec4 vFx;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRest = rest; vCell = cell; vCloth = clothD; vFx = fx;');
     // subsurface scattering (approximation): light wraps past the terminator, red travelling furthest in skin
     const lp = THREE.ShaderChunk.lights_physical_pars_fragment;
@@ -118,21 +120,54 @@ function makeSkin() {
            reflectedLight.directDiffuse += wrapped * directLight.color * BRDF_Lambert( material.diffuseColor ); }`));
     }
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vRest; varying float vCell; varying float vCloth; varying vec2 vFx; uniform float uCell; uniform float uDetail; uniform float uUnder; uniform vec3 uClothC; uniform float uVulva;' + NOISE + `
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRest; varying float vCell; varying float vCloth; varying vec4 vFx; uniform float uCell; uniform float uDetail; uniform float uUnder; uniform vec3 uClothC; uniform float uVulva; uniform vec3 uHairC; uniform float uOil; uniform float uFresh;' + NOISE + `
+// stretch marks (striae distensae): wider where the skin stretched more; clustered
+float striae(vec3 r, float k, float fw){
+  if (k < 0.01) return 0.0;
+  vec3 q = vec3(r.x*26.0 + r.y*7.0, r.y*2.6, r.z*26.0 - r.y*5.0);
+  float line = 1.0 - smoothstep(0.0, 0.035 + 0.05*k, abs(vn(q) - 0.5));
+  return line * smoothstep(0.42, 0.62, vn(r*1.4 + 7.3)) * k * smoothstep(0.03, 0.01, fw);
+}
+// fx.z = real size of a rest-space unit (skin grown with the fat, body height): detail stays at its true size in mm
+// instead of being magnified with the photo texture
+vec3 realP(){ return vRest * vFx.z; }
+// oily T-zone (forehead, nose, chin) in rest coordinates
+float tZone(vec3 r){ return smoothstep(6.5, 6.75, r.y) * smoothstep(1.0, 1.35, r.z) * smoothstep(0.55, 0.22, abs(r.x)); }
 // adult female vulva in rest coordinates (dm): pudendal cleft between the labia majora, from the mons to the perineum
 float vulvaMask(vec3 r){ return uVulva * smoothstep(0.03, -0.07, r.y) * smoothstep(-0.5, -0.4, r.y) * smoothstep(0.38, 0.5, r.z) * smoothstep(0.3, 0.18, abs(r.x)); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
       float clothM = uUnder * smoothstep(-0.008, 0.008, vCloth);
       float fwc = length(fwidth(vRest));
-      diffuseColor.rgb *= 1.0 + (vn(vRest*2.7)-0.5)*0.035;
+      {
+        // skin is not one flat colour: melanin blotches and capillary blush at several scales, sparse nevi
+        vec3 dq = realP(); float fr = fwc * vFx.z;
+        float mel = (vn(dq*2.6)-0.5)*0.07 + (vn(dq*9.0+5.0)-0.5)*0.06 + (vn(dq*31.0+9.0)-0.5)*0.05*smoothstep(0.03,0.01,fr);
+        diffuseColor.rgb *= 1.0 - mel*vec3(0.75, 1.0, 1.3);
+        float hb = (vn(dq*5.0+21.0)-0.5)*0.09 + (vn(dq*17.0+2.0)-0.5)*0.04*smoothstep(0.03,0.01,fr);
+        diffuseColor.rgb *= 1.0 + hb*vec3(0.35, -0.55, -0.45);
+        float nev = smoothstep(0.9, 0.95, vn(dq*48.0+3.0)) * smoothstep(0.6, 0.75, vn(dq*4.0+13.0)) * smoothstep(0.012,0.004,fr);
+        diffuseColor.rgb *= 1.0 - nev*0.22*vec3(0.75, 1.0, 1.15);
+        // body hair: sub-pixel strands darken the skin on average from afar; close up they resolve into strands
+        // (rest space: follicles do not multiply when the skin grows, so hair thins out on stretched skin)
+        float hd = vFx.w;
+        if (hd > 0.01) {
+          vec3 hp = vRest * vec3(80.0, 7.0, 80.0);
+          float sk = 0.07 + fwc * 80.0 * 0.5;
+          float strand = (1.0 - smoothstep(0.0, sk, abs(vn(hp)-0.5))) * smoothstep(0.3, 0.6, vn(hp*vec3(1.3,1.9,1.3)+11.0));
+          float near = smoothstep(0.9, 0.25, fwc * 80.0);
+          float far = 0.36 * (0.35 + 1.3 * vn(vRest*vec3(38.0, 14.0, 38.0)));   // clumps and partings, not a flat tint
+          float cov = mix(far, strand * 0.9, near) * hd;
+          diffuseColor.rgb = mix(diffuseColor.rgb, uHairC, clamp(cov, 0.0, 0.9));
+        }
+      }
       // stretch marks (overstretched skin): thin clustered streaks, pink when recent, silvery with time
-      float stK = vFx.x * (1.0 - clothM);
-      if (stK > 0.01) {
-        vec3 q = vec3(vRest.x*26.0 + vRest.y*7.0, vRest.y*2.6, vRest.z*26.0 - vRest.y*5.0);
-        float line = 1.0 - smoothstep(0.0, 0.05, abs(vn(q) - 0.5));
-        float grp = smoothstep(0.42, 0.62, vn(vRest*1.4 + 7.3));
-        float sm = line * grp * stK * smoothstep(0.03, 0.01, fwc);
-        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.16, 0.95, 1.0) + 0.02, sm * 0.55);
+      // stretch marks: violaceous when recent, pale and silvery when old
+      float sm = striae(vRest, vFx.x * (1.0 - clothM), fwc);
+      if (sm > 0.0) {
+        vec3 c0 = diffuseColor.rgb;
+        vec3 freshC = c0 * vec3(1.06, 0.8, 0.9);
+        vec3 oldC = mix(c0, vec3(dot(c0, vec3(0.3, 0.59, 0.11))), 0.45) * 1.1 + 0.025;
+        diffuseColor.rgb = mix(c0, mix(oldC, freshC, uFresh), sm * 0.75);
       }
       {
         float vm = vulvaMask(vRest), ax = abs(vRest.x);
@@ -140,12 +175,22 @@ float vulvaMask(vec3 r){ return uVulva * smoothstep(0.03, -0.07, r.y) * smoothst
         diffuseColor.rgb *= 1.0 - vm * (0.38 * cleft + 0.12 * lab) * vec3(0.9, 1.05, 1.05);
       }
       diffuseColor.rgb = mix(diffuseColor.rgb, uClothC, clothM);`)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.92, clothM);')
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      {
+        // pores and fine lines scatter light (rougher), the T-zone is oilier (glossier)
+        vec3 dq = realP();
+        roughnessFactor = clamp(roughnessFactor + (vn(dq*95.0)-0.5)*0.14 + (vn(dq*8.0+4.0)-0.5)*0.12 - 0.16*tZone(vRest)*uOil, 0.22, 1.0);
+      }
+      roughnessFactor = mix(roughnessFactor, 0.92, clothM);`)
+      .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+      material.clearcoat *= (0.35 + 2.2 * tZone(vRest) * uOil) * (1.0 - clothM);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
       {
-        float fw = length(fwidth(vRest));
-        float pores = (vn(vRest*95.0)-0.5) * smoothstep(0.004,0.0015,fw);
-        float fine = (vn(vRest*30.0)-0.5) * smoothstep(0.012,0.005,fw);
+        float fw = length(fwidth(vRest)), fr = fw * vFx.z; vec3 dq = realP();
+        float pores = (vn(dq*95.0)-0.5) * smoothstep(0.004,0.0015,fr);
+        float fine = (vn(dq*30.0)-0.5) * smoothstep(0.012,0.005,fr);
+        // crossing skin lines (glyphic pattern) seen in close-ups
+        float lines = (1.0 - smoothstep(0.0, 0.05, abs(vn(dq*vec3(60.0, 22.0, 60.0)+7.0)-0.5))) * smoothstep(0.006,0.002,fr);
         float c = vCell*uCell; float cel = 0.0;
         // cellulite: shallow "orange-peel" dimples where fibrous septa tether the skin (subtle in real skin)
         if (c > 0.001) { float a = vn(vRest*12.0); float b = vn(vRest*26.0+3.1); cel = -(smoothstep(0.5,0.85,a) + 0.35*smoothstep(0.55,0.9,b)) * c * smoothstep(0.05,0.02,fw); }
@@ -154,11 +199,12 @@ float vulvaMask(vec3 r){ return uVulva * smoothstep(0.03, -0.07, r.y) * smoothst
         if (ly > 0.001) { lym = -(pow(abs(vn(vRest*5.0)-0.5)*2.0, 0.6) + 0.4*vn(vRest*13.0)) * ly * smoothstep(0.06,0.025,fw); }
         float vm = vulvaMask(vRest), ax = abs(vRest.x);
         float vul = vm * (-0.0045 * exp(-pow(ax / 0.022, 2.0)) + 0.0022 * exp(-pow((ax - 0.075) / 0.05, 2.0)));
-        float h = (pores*0.00032 + fine*0.00035 + cel*0.0008 + lym*0.006) * uDetail * (1.0 - clothM) + vul * (1.0 - clothM);
+        float atro = striae(vRest, vFx.x * (1.0 - clothM), fw);   // striae are slightly depressed (atrophic)
+        float h = (pores*0.00032 + fine*0.00035 - lines*0.00012 - atro*0.0005 + cel*0.0008 + lym*0.006) * uDetail * (1.0 - clothM) + vul * (1.0 - clothM);
         normal = bumpN(-vViewPosition, normal, h, faceDirection);
       }`);
   };
-  m.customProgramCacheKey = () => 'skin-v5';
+  m.customProgramCacheKey = () => 'skin-v7';
   return m;
 }
 const skin = makeSkin();
@@ -296,7 +342,10 @@ const hash3 = (x, y, z) => { const h = Math.sin(x * 127.1 + y * 311.7 + z * 74.7
 function buildColors(P = coarse, T = 0) {
   const m = E.m, b = m.base, F = m.fields, nv = E.nv;
   colorF = lastSolve ? lastSolve.f : null;
-  const out = new Float32Array(nv * 3), fxC = new Float32Array(nv * 3);
+  const out = new Float32Array(nv * 3), fxC = new Float32Array(nv * 3), hairD = new Float32Array(nv * 3);
+  const kReal = lastSolve ? lastSolve.k * 10 : 1;   // body height relative to the 1.73 m base mesh
+  // body hair (terminal hair): limbs from puberty, chest and abdominal trail in adult men only
+  const aL = smooth(13, 20, state.age), aT = smooth(17, 25, state.age);
   const cav = new Float32Array(nv); E.cavity(P, cav, 5);
   const cav2 = new Float32Array(nv); E.cavity(P, cav2, 14);
   const area = new Float32Array(nv); E.vertexArea(P, area);
@@ -304,6 +353,7 @@ function buildColors(P = coarse, T = 0) {
   const fold = smooth(0.15, 1.5, Tp), acan = smooth(0.3, 2.0, Tp) * smooth(10, 16, yrs), stasis = smooth(1.6, 4.0, Tp) * smooth(16, 30, yrs);
   const lymphSkin = smooth(2.2, 5.0, Tp);
   const fresh = smooth(60, 25, yrs);           // recent (pink) vs old (silvery) stretch marks
+  uFresh.value = smooth(55, 30, yrs);
   const sc = lastSolve ? 1 / lastSolve.k : 10;  // model dm per metre
   for (let i = 0; i < nv; i++) {
     let r = 1, g = 1, bl = 1;
@@ -323,16 +373,32 @@ function buildColors(P = coarse, T = 0) {
       const an = clamp(nape + axil + groin, 0, 1) * acan * (0.6 + 0.4 * hash3(x * 3, y * 3, z * 3));
       r *= 1 - 0.3 * an; g *= 1 - 0.38 * an; bl *= 1 - 0.42 * an;
       // ochre stasis dermatitis on the legs (lymphedema / venous insufficiency)
-      const st = F.shin[i] * smooth(-4.6, -6.6, y) * stasis * (0.55 + 0.45 * hash3(x * 2.1, y * 2.1, z * 2.1));
+      const st = F.shin[i] * smooth(-5.2, -7.0, y) * stasis * (0.55 + 0.45 * hash3(x * 2.1, y * 2.1, z * 2.1));
       r *= 1 - 0.12 * st; g *= 1 - 0.32 * st; bl *= 1 - 0.42 * st;
       // stretch marks where skin stretched beyond ~1.8× its original area
       const strReg = clamp(F.abdomen[i] + F.pelvis[i] + F.breast[i] + F.thigh[i] * 0.9 + F.upperarm[i] * 0.8 + (F.chest[i] * smooth(3.8, 2.6, y)), 0, 1);
       const ratio = area[i] / Math.max(1e-6, E.restArea[i]);
-      fxC[i * 3] = strReg * smooth(1.7, 3.6, ratio) * smooth(9, 14, yrs) * (0.55 + 0.45 * fresh);
-      fxC[i * 3 + 1] = F.shin[i] * smooth(-4.2, -6.4, y) * lymphSkin;
+      fxC[i * 3] = strReg * smooth(1.7, 3.6, ratio) * smooth(9, 14, yrs) * (0.7 + 0.3 * fresh);
+      fxC[i * 3 + 1] = F.shin[i] * smooth(-4.8, -6.8, y) * lymphSkin;   // starts well below the knee: no ring at knee height
+      fxC[i * 3 + 2] = clamp(Math.sqrt(Math.max(ratio, 0.25)) * kReal, 0.4, 5);
+      {
+        const nzr = restN ? restN[i * 3 + 2] : 0, nyr = restN ? restN[i * 3 + 1] : 0, fz = clamp(nzr, 0, 1);
+        let limbs, trunk = 0;
+        if (state.sex) {
+          limbs = F.shin[i] * (0.75 + 0.25 * fz) * smooth(-7.75, -7.3, y) + F.thigh[i] * 0.55 * (0.55 + 0.45 * clamp(nzr + 0.3, 0, 1)) * smooth(-0.4, -1.3, y)
+            + F.forearm[i] * 0.85 + F.upperarm[i] * 0.2 + F.hand[i] * 0.14 + F.foot[i] * 0.18 * clamp(nyr + 0.2, 0, 1);
+          const chest = (F.chest[i] + F.breast[i]) * fz * Math.exp(-((x / 1.15) ** 2)) * smooth(3.1, 3.7, y) * smooth(5.0, 4.4, y) * 1.0;
+          const trail = fz * Math.exp(-((x / 0.24) ** 2)) * smooth(-0.15, 0.35, y) * smooth(2.1, 1.6, y) * 0.8;
+          trunk = chest + trail + F.abdomen[i] * fz * 0.1 + (F.pelvis[i] + F.abdomen[i] + F.chest[i]) * clamp(-nzr, 0, 1) * 0.04;
+        } else {
+          limbs = F.shin[i] * 0.1 + F.forearm[i] * 0.14 + F.thigh[i] * 0.03;   // fine vellus hair
+        }
+        hairD[i * 3] = clamp(limbs * aL + trunk * aT, 0, 1) / Math.pow(Math.max(1, ratio), 0.6) * (1 - F.head[i]);
+      }
       // vascular redness: knees, elbows, cheeks, nose, ears, hands and feet are pinker than the trunk
       const nzr = restN ? restN[i * 3 + 2] : 0;
-      const knee = F.thigh[i] * F.shin[i] * 4 * clamp(nzr + 0.3, 0, 1), elbow = F.upperarm[i] * F.forearm[i] * 4 * clamp(-nzr + 0.2, 0, 1);
+      // kneecap only (front), and it disappears under the thigh lobes in extreme obesity: no pink ring round the leg
+      const knee = F.thigh[i] * F.shin[i] * 4 * smooth(0.25, 0.75, nzr) * (1 - 0.8 * lymphSkin), elbow = F.upperarm[i] * F.forearm[i] * 4 * clamp(-nzr + 0.2, 0, 1);
       const cheek = F.head[i] * Math.exp(-(((Math.abs(x) - 0.42) / 0.22) ** 2) - (((y - 6.62) / 0.22) ** 2)) * clamp(nzr, 0, 1);
       const nose = F.head[i] * Math.exp(-((x / 0.12) ** 2) - (((y - 6.72) / 0.14) ** 2)) * smooth(1.45, 1.65, z);
       const ears = F.head[i] * smooth(0.62, 0.72, Math.abs(x)) * smooth(6.2, 6.5, y) * smooth(7.1, 6.85, y);
@@ -348,8 +414,13 @@ function buildColors(P = coarse, T = 0) {
   geo.setAttribute('color', new THREE.BufferAttribute(rc, 3));
   const ff = new Float32Array(SD.n * 3), rf = new Float32Array(RD.n * 3);
   SD.apply(fxC, ff); SD.gather(ff, rf, 3);
-  const fx = new Float32Array(RD.n * 2); for (let i = 0; i < RD.n; i++) { fx[i * 2] = rf[i * 3]; fx[i * 2 + 1] = rf[i * 3 + 1]; }
-  geo.setAttribute('fx', new THREE.BufferAttribute(fx, 2));
+  const fh = new Float32Array(SD.n * 3), rh = new Float32Array(RD.n * 3);
+  SD.apply(hairD, fh); SD.gather(fh, rh, 3);
+  const fx = new Float32Array(RD.n * 4);
+  for (let i = 0; i < RD.n; i++) { fx[i * 4] = rf[i * 3]; fx[i * 4 + 1] = rf[i * 3 + 1]; fx[i * 4 + 2] = rf[i * 3 + 2]; fx[i * 4 + 3] = rh[i * 3]; }
+  geo.setAttribute('fx', new THREE.BufferAttribute(fx, 4));
+  // body hair colour follows the scalp hair, greying with age
+  uHairC.value.copy(lin(state.tone >= 2 ? '#120c09' : '#2a1b12')).lerp(lin('#a9a49c'), 0.6 * smooth(45, 85, state.age));
   refreshSkinTexture(); applyHairColors();
 }
 
@@ -850,7 +921,7 @@ loadModel('assets/model.json', (got, total) => {
   geo.setAttribute('uv', new THREE.BufferAttribute(RD.uv, 2));
   geo.setAttribute('rest', new THREE.BufferAttribute(rRest, 3));
   geo.setAttribute('cell', new THREE.BufferAttribute(cell, 1));
-  geo.setAttribute('fx', new THREE.BufferAttribute(new Float32Array(RD.n * 2), 2));
+  geo.setAttribute('fx', new THREE.BufferAttribute(new Float32Array(RD.n * 4).map((v, i) => (i % 4 === 2 ? 1 : 0)), 4));
   mesh = new THREE.Mesh(geo, skin);
   mesh.castShadow = true; mesh.receiveShadow = true; mesh.frustumCulled = false;
   // hair, eyebrows, eyelashes and eyes (MakeHuman CC0 proxies), refitted to the shape on every update
