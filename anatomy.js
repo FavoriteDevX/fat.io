@@ -297,7 +297,11 @@ export class PubicHair {
         gx += step * (0.6 + 0.4 * Math.cos(ang)); bx += step * 0.8 * Math.sin(ang); hx += step * (k < 2 ? lift : -0.12 + 0.18 * Math.cos(ang * 1.3));
         hx = Math.max(hx, 0.0004);
       }
-      this.strands.push({ a: triIdx[t], b: triIdx[t + 1], c: triIdx[t + 2], u, v, pts, toMid: 0.25 + 0.4 * r(), w: 0.00032 + 0.0002 * r(), grey: r(), shade: 0.8 + 0.4 * r() });
+      const A = triIdx[t], B = triIdx[t + 1], C = triIdx[t + 2];
+      const ex = fineRest[B * 3] - fineRest[A * 3], ey = fineRest[B * 3 + 1] - fineRest[A * 3 + 1], ez = fineRest[B * 3 + 2] - fineRest[A * 3 + 2];
+      const fx = fineRest[C * 3] - fineRest[A * 3], fy = fineRest[C * 3 + 1] - fineRest[A * 3 + 1], fz = fineRest[C * 3 + 2] - fineRest[A * 3 + 2];
+      const area0 = 0.5 * Math.hypot(ey * fz - ez * fy, ez * fx - ex * fz, ex * fy - ey * fx);   // rest area (dm²)
+      this.strands.push({ a: A, b: B, c: C, u, v, pts, area0, keep: r(), toMid: 0.25 + 0.4 * r(), w: 0.00032 + 0.0002 * r(), grey: r(), shade: 0.8 + 0.4 * r() });
     }
     const S = this.strands.length;
     const g = new THREE.BufferGeometry();
@@ -310,13 +314,20 @@ export class PubicHair {
     this.mesh.geometry.dispose(); this.mesh.geometry = g;
   }
   // dark: pigmented hair colour; grey: white hair; greyFrac: share of strands that have turned white (salt and pepper)
-  update(fine, fineN, dark, grey, greyFrac) {
+  // kM: metres per rest-space dm (body size). Follicles do not multiply when the skin grows: on a pannus stretched
+  // several times over the hair thins out, and the skin rubbed under the apron loses much of it; strands that stayed
+  // dense and thick there read as dark specks
+  update(fine, fineN, dark, grey, greyFrac, kM = 0.1) {
     if (!this.strands) return;
     const P = this.mesh.geometry.attributes.position.array, Nn = this.mesh.geometry.attributes.normal.array, K = this.K;
     const C = this.mesh.geometry.attributes.color.array;
     let o = 0;
     for (const st of this.strands) {
       const { a, b, c, u, v } = st, w0 = 1 - u - v;
+      const ex = fine[b * 3] - fine[a * 3], ey = fine[b * 3 + 1] - fine[a * 3 + 1], ez = fine[b * 3 + 2] - fine[a * 3 + 2];
+      const fx = fine[c * 3] - fine[a * 3], fy = fine[c * 3 + 1] - fine[a * 3 + 1], fz = fine[c * 3 + 2] - fine[a * 3 + 2];
+      const stretch = 0.5 * Math.hypot(ey * fz - ez * fy, ez * fx - ex * fz, ex * fy - ey * fx) / Math.max(1e-12, st.area0 * kM * kM);
+      const thin = st.keep < 1.4 / Math.max(1, stretch) ? 1 / Math.sqrt(Math.max(1, stretch)) : 0;   // fewer, finer hairs
       const rx = fine[a * 3] * w0 + fine[b * 3] * u + fine[c * 3] * v, ry = fine[a * 3 + 1] * w0 + fine[b * 3 + 1] * u + fine[c * 3 + 1] * v, rz = fine[a * 3 + 2] * w0 + fine[b * 3 + 2] * u + fine[c * 3 + 2] * v;
       let nx = fineN[a * 3] * w0 + fineN[b * 3] * u + fineN[c * 3] * v, ny = fineN[a * 3 + 1] * w0 + fineN[b * 3 + 1] * u + fineN[c * 3 + 1] * v, nz = fineN[a * 3 + 2] * w0 + fineN[b * 3 + 2] * u + fineN[c * 3 + 2] * v;
       const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
@@ -328,7 +339,7 @@ export class PubicHair {
       for (let k = 0; k < K; k++) {
         const [h, gg, bb] = st.pts[k];
         const x = rx + nx * h + gx * gg + bx * bb, y = ry + ny * h + gy * gg + by * bb, z = rz + nz * h + gz * gg + bz * bb;
-        const hw = st.w * (1 - 0.6 * k / (K - 1));
+        const hw = st.w * thin * (1 - 0.6 * k / (K - 1));
         P[o] = x + bx * hw; P[o + 1] = y + by * hw; P[o + 2] = z + bz * hw;
         P[o + 3] = x - bx * hw; P[o + 4] = y - by * hw; P[o + 5] = z - bz * hw;
         Nn[o] = Nn[o + 3] = nx; Nn[o + 1] = Nn[o + 4] = ny; Nn[o + 2] = Nn[o + 5] = nz;

@@ -194,6 +194,28 @@ export class BodyEngine {
       const sideBack = clamp(0.55 - nz + 0.5 * Math.abs(rn[i * 3]), 0, 1);
       this.cellW[i] = clamp(F.thigh[i] * smooth(-4.5, -1, y) * (0.25 + 0.75 * sideBack) + butt + F.pelvis[i] * back * 0.6 + belly * 0.25, 0, 1);
     }
+    // lower abdominal apron: neighbours side by side (rest space) for a sideways blend of the fat displacement, so the
+    // apron's hem hangs as a broad U, like a full bag, instead of running to a point at the midline
+    {
+      const ids = [], wts = [];
+      for (let i = 0; i < nv; i++) {
+        if (!this.isBody[i]) continue;
+        const x = base[i * 3], y = base[i * 3 + 1], nz = rn[i * 3 + 2];
+        const w = smooth(2.6, 1.4, y) * smooth(-1.3, -0.6, y) * smooth(0.15, 0.45, nz) * smooth(2.3, 1.5, Math.abs(x)) * (1 - smooth(0.05, 0.35, F.thigh[i])) * (1 - F.armL[i] - F.armR[i]);
+        if (w > 0.01) { ids.push(i); wts.push(w); }
+      }
+      const nb = [], nw = [], ptr = [0];
+      for (const i of ids) {
+        const x = base[i * 3], y = base[i * 3 + 1], z = base[i * 3 + 2];
+        for (const j of ids) {
+          const dx = base[j * 3] - x, dy = base[j * 3 + 1] - y, dz = base[j * 3 + 2] - z;
+          if (Math.abs(dy) > 0.2 || Math.abs(dx) > 1.0 || Math.abs(dz) > 0.7) continue;
+          nb.push(j); nw.push(Math.exp(-((dx / 0.5) ** 2) - ((dy / 0.1) ** 2)));
+        }
+        ptr.push(nb.length);
+      }
+      this.apron = { ids: Uint32Array.from(ids), w: Float32Array.from(wts), nb: Uint32Array.from(nb), nw: Float32Array.from(nw), ptr: Uint32Array.from(ptr) };
+    }
     // regional coefficients smoothed along the skin: gradual transitions between regions (no steps or flaps)
     {
       const a = new Float32Array(nv * 3);
@@ -341,6 +363,13 @@ export class BodyEngine {
       if (F.armL[i] + F.armR[i] < 0.02 && F.head[i] < 0.5 && (i % 2 === 0)) this.obstacle.push(i);
     }
     this.envR = new Float32Array(160 * 48);
+    // wrist ring (where the forearm turns into the hand), for the hand pose
+    this.wristIdx = [[], []];
+    for (let i = 0; i < nv; i++) {
+      if (!this.isBody[i]) continue;
+      const side = base[i * 3] > 0 ? 0 : 1, arm = side ? F.armR[i] : F.armL[i];
+      if (arm > 0.9 && F.hand[i] > 0.3 && F.hand[i] < 0.7) this.wristIdx[side].push(i);
+    }
     // anchors for the external genitalia (rest coordinates, dm): penile root on the pubis, scrotal neck below it
     this.pubicIdx = []; this.scrotIdx = []; this.monsIdx = [];
     for (let i = 0; i < nv; i++) {
@@ -352,18 +381,6 @@ export class BodyEngine {
     }
   }
 
-  // rotation in the y-z plane (sagittal) about c, weighted per vertex
-  rotateX(P, w, c, ang) {
-    if (!ang) return;
-    const cs = Math.cos(ang), sn = Math.sin(ang);
-    for (let i = 0; i < this.nv; i++) {
-      const wi = w[i]; if (!wi) continue;
-      const y = P[i * 3 + 1] - c[1], z = P[i * 3 + 2] - c[2];
-      const ry = cs * y - sn * z, rz = sn * y + cs * z;
-      P[i * 3 + 1] += (ry - y) * wi; P[i * 3 + 2] += (rz - z) * wi;
-    }
-  }
-
   // relaxed standing: the base mesh holds the forearms ~45° forward; bring them to ~12° so the hands hang by the thighs
   relaxElbows(P) {
     for (const side of [0, 1]) {
@@ -372,7 +389,77 @@ export class BodyEngine {
       for (const i of H) { y += P[i * 3 + 1]; z += P[i * 3 + 2]; }
       y = y / H.length - c[1]; z = z / H.length - c[2];
       const cur = Math.atan2(z, -y), target = 0.21;
-      if (cur > target) this.rotateX(P, this.foreW[side], c, cur - target);
+      // (rotateX: positive swings a hanging limb forward, so the forearm is brought down with a negative angle)
+      if (cur > target) this.rotateX(P, this.foreW[side], c, -(cur - target));
+    }
+  }
+
+  // Relaxed hands: the forearm turns so the palm faces the body (thumb forward), and the fingers curl gently toward
+  // the palm, as a hand hangs when its muscles are at rest. The base mesh holds open, spread hands with the palms
+  // turned forward, which reads as a gesture (reaching out to someone) rather than a body at rest.
+  poseHands(P, curl = 1.0) {
+    const cen = (S) => { const c = [0, 0, 0]; for (const i of S) { c[0] += P[i * 3]; c[1] += P[i * 3 + 1]; c[2] += P[i * 3 + 2]; } return c.map(v => v / S.length); };
+    const norm = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const rot = (v, k, ang) => {   // Rodrigues
+      const c = Math.cos(ang), s = Math.sin(ang), kv = cross(k, v), kd = dot(k, v);
+      return [v[0] * c + kv[0] * s + k[0] * kd * (1 - c), v[1] * c + kv[1] * s + k[1] * kd * (1 - c), v[2] * c + kv[2] * s + k[2] * kd * (1 - c)];
+    };
+    for (const side of [0, 1]) {
+      const H = this.handIdx[side], Wr = cen(this.wristIdx[side]), El = this.jointCenter(P, side ? 'r-elbow' : 'l-elbow');
+      const Hc = cen(H);
+      // palm normal: the direction of least spread of the hand's vertices (inverse power iteration on the covariance)
+      const C = [0, 0, 0, 0, 0, 0];
+      for (const i of H) { const x = P[i * 3] - Hc[0], y = P[i * 3 + 1] - Hc[1], z = P[i * 3 + 2] - Hc[2]; C[0] += x * x; C[1] += y * y; C[2] += z * z; C[3] += x * y; C[4] += x * z; C[5] += y * z; }
+      const M = [[C[0], C[3], C[4]], [C[3], C[1], C[5]], [C[4], C[5], C[2]]];
+      const det = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+      const inv = [
+        [(M[1][1] * M[2][2] - M[1][2] * M[2][1]) / det, (M[0][2] * M[2][1] - M[0][1] * M[2][2]) / det, (M[0][1] * M[1][2] - M[0][2] * M[1][1]) / det],
+        [(M[1][2] * M[2][0] - M[1][0] * M[2][2]) / det, (M[0][0] * M[2][2] - M[0][2] * M[2][0]) / det, (M[0][2] * M[1][0] - M[0][0] * M[1][2]) / det],
+        [(M[1][0] * M[2][1] - M[1][1] * M[2][0]) / det, (M[0][1] * M[2][0] - M[0][0] * M[2][1]) / det, (M[0][0] * M[1][1] - M[0][1] * M[1][0]) / det]];
+      let p = [0.3, 0.5, 0.8];
+      for (let it = 0; it < 12; it++) p = norm([dot(inv[0], p), dot(inv[1], p), dot(inv[2], p)]);
+      const a = norm([Wr[0] - El[0], Wr[1] - El[1], Wr[2] - El[2]]), Lf = Math.hypot(Wr[0] - El[0], Wr[1] - El[1], Wr[2] - El[2]);
+      let u = norm([Hc[0] - Wr[0], Hc[1] - Wr[1], Hc[2] - Wr[2]]);
+      // which side is the palm: the base mesh's fingertips lie slightly on the back side of the hand's mid-plane
+      let tip = H[0], td = -1e9; for (const i of H) { const d = (P[i * 3] - Wr[0]) * u[0] + (P[i * 3 + 1] - Wr[1]) * u[1] + (P[i * 3 + 2] - Wr[2]) * u[2]; if (d > td) { td = d; tip = i; } }
+      if ((P[tip * 3] - Hc[0]) * p[0] + (P[tip * 3 + 1] - Hc[1]) * p[1] + (P[tip * 3 + 2] - Hc[2]) * p[2] > 0) p = [-p[0], -p[1], -p[2]];
+      // target: toward the trunk's axis, a little backward (thumb forward), perpendicular to the forearm
+      const sx = side ? 1 : -1;
+      let t = [sx, 0, -0.35]; const ta = dot(t, a); t = norm([t[0] - ta * a[0], t[1] - ta * a[1], t[2] - ta * a[2]]);
+      const pa = dot(p, a); const pp = norm([p[0] - pa * a[0], p[1] - pa * a[1], p[2] - pa * a[2]]);
+      let phi = Math.atan2(dot(cross(pp, t), a), dot(pp, t));
+      phi = clamp(phi, -1.7, 1.7);
+      // the turn is spread along the forearm (radius rolling over the ulna): none at the elbow, all of it at the wrist
+      const fw = this.foreW[side], FI = this.foreIdx || (this.foreIdx = [0, 1].map(sd => Uint32Array.from(this.foreW[sd].reduce((l, w, i) => (w && l.push(i), l), []))));
+      const ids = FI[side], ax = a[0], ay = a[1], az = a[2];
+      if (Math.abs(phi) > 0.01) for (const i of ids) {
+        const vx = P[i * 3] - El[0], vy = P[i * 3 + 1] - El[1], vz = P[i * 3 + 2] - El[2], kd = vx * ax + vy * ay + vz * az;
+        const w = fw[i] * smooth(0.05, 1.0, kd / Lf);
+        if (!w) continue;
+        const an = phi * w, c = Math.cos(an), sn = Math.sin(an);
+        const cx = ay * vz - az * vy, cy = az * vx - ax * vz, cz = ax * vy - ay * vx;
+        P[i * 3] = El[0] + vx * c + cx * sn + ax * kd * (1 - c);
+        P[i * 3 + 1] = El[1] + vy * c + cy * sn + ay * kd * (1 - c);
+        P[i * 3 + 2] = El[2] + vz * c + cz * sn + az * kd * (1 - c);
+      }
+      if (!curl) continue;
+      p = rot(p, a, phi);
+      const Wr2 = cen(this.wristIdx[side]), Hc2 = cen(H);
+      u = norm([Hc2[0] - Wr2[0], Hc2[1] - Wr2[1], Hc2[2] - Wr2[2]]);
+      const pu = dot(p, u); p = norm([p[0] - pu * u[0], p[1] - pu * u[1], p[2] - pu * u[2]]);
+      let Lh = 0; for (const i of H) Lh = Math.max(Lh, (P[i * 3] - Wr2[0]) * u[0] + (P[i * 3 + 1] - Wr2[1]) * u[1] + (P[i * 3 + 2] - Wr2[2]) * u[2]);
+      const kd = 0.48 * Lh, K = [Wr2[0] + u[0] * kd, Wr2[1] + u[1] * kd, Wr2[2] + u[2] * kd], kap = curl / (Lh - kd);
+      for (const i of ids) {
+        const vx = P[i * 3] - K[0], vy = P[i * 3 + 1] - K[1], vz = P[i * 3 + 2] - K[2], d = vx * u[0] + vy * u[1] + vz * u[2];
+        if (d <= 0) continue;
+        const h = vx * p[0] + vy * p[1] + vz * p[2], th = kap * d, R = 1 / kap - h, st = Math.sin(th), ct = Math.cos(th);
+        for (let k = 0; k < 3; k++) {
+          const vk = k === 0 ? vx : k === 1 ? vy : vz;
+          P[i * 3 + k] = K[k] + (vk - d * u[k] - h * p[k]) + p[k] / kap + R * (st * u[k] - ct * p[k]);
+        }
+      }
     }
   }
 
@@ -415,9 +502,9 @@ export class BodyEngine {
       return d / n;
     };
     // is point p, rotated by ang about c in the frontal plane, deeper than `margin` inside the trunk?
-    const inside = (p, c, ang, margin) => {
+    const inside = (p, c, ang, margin, wide = 1) => {
       const cs = Math.cos(ang), sn = Math.sin(ang), x = p[0] - c[0], y = p[1] - c[1];
-      const rx = cs * x - sn * y + c[0], ry = sn * x + cs * y + c[1], e = look(rx, ry, p[2]);
+      const rx = cs * x - sn * y + c[0], ry = sn * x + cs * y + c[1], e = look(rx, ry, p[2], wide);
       return e > 0 && Math.hypot(rx, p[2] - cz) < e - margin;
     };
     const out = [0, 0, 0, 0, 0, 0];
@@ -431,7 +518,8 @@ export class BodyEngine {
       if (th > 0) this.rotateZ(P, side ? 'armR' : 'armL', c, sg * th);
       const ce = this.jointCenter(P, side ? 'r-elbow' : 'l-elbow'), S = this.armSamples[side], H = this.handIdx[side];
       let cf = cen(S, 2), ch = cen(H, 1);
-      const mF = -(1 - 0.5 * soft) * radius(S, 2, cf, ce), mH = -0.15;
+      // forearm and hand hang by the hip and thigh, close to the skin (gravity), not held out from them
+      const mF = -(0.6 - 0.3 * soft) * radius(S, 2, cf, ce), mH = -0.06;
       // very wide hips: the forearms come forward until they meet the side of the belly, as heavy people hold
       // them, instead of lying sideways on the hip rolls
       let fl = 0;
@@ -448,10 +536,10 @@ export class BodyEngine {
         if (fl) { this.rotateX(P, this.foreW[side], ce, fl); cf = cen(S, 2); ch = cen(H, 1); }
       }
       out[4 + side] = fl;
-      const hit = (ang) => inside(cf, ce, ang, mF) || inside(ch, ce, ang, mH);
+      const hit = (ang) => inside(cf, ce, ang, mF, 0) || inside(ch, ce, ang, mH, 0);
       let ph = 0;
       if (hit(0)) { while (ph < 0.9 && hit(sg * ph)) ph += 0.02; }
-      else { while (ph > -0.5 && !hit(sg * (ph - 0.02))) ph -= 0.02; }
+      else { while (ph > -0.7 && !hit(sg * (ph - 0.02))) ph -= 0.02; }
       if (ph) this.rotateZ(P, this.foreW[side], ce, sg * ph);
       out[side] = th; out[side + 2] = ph;
     }
@@ -621,6 +709,9 @@ export class BodyEngine {
     if (s.fast || s.noCollide || s.pose) return this.evaluate1(s, out);
     const r = this.evaluate1({ ...s, fast: true }, out);
     if (!r.clear.some(v => Math.abs(v) > 0.03)) return r;
+    // lean bodies: the first pass already left the arms posed in place (clearArms works on its output) and there is
+    // no fat layer to grow round them, so a second pass would give the same body
+    if (r.T < 0.2 && !(r.X > 0)) return r;
     return this.evaluate1({ ...s, pose: r.clear }, out);
   }
 
@@ -739,6 +830,7 @@ export class BodyEngine {
       this.rotateZ(out, this.foreW[0], this.jointCenter(out, 'l-elbow'), pl);
       this.rotateZ(out, this.foreW[1], this.jointCenter(out, 'r-elbow'), -pr);
     }
+    if (!s.noHands) this.poseHands(out, s.handCurl ?? 1.0);
     if (leg) {
       this.rotateZ(out, 'legL', this.jointCenter(out, 'l-upper-leg'), leg);
       this.rotateZ(out, 'legR', this.jointCenter(out, 'r-upper-leg'), -leg);
@@ -797,6 +889,19 @@ export class BodyEngine {
         for (const i of this.navIds) {
           const a = bulge * this.navDome[i] - deep * this.navCore[i];
           D[i * 3] += n[i * 3] * a; D[i * 3 + 1] += n[i * 3 + 1] * a; D[i * 3 + 2] += n[i * 3 + 2] * a;
+        }
+      }
+      if (T > 1.4) {
+        const A = this.apron, k = smooth(1.4, 3.6, T), tmp = new Float32Array(A.ids.length * 3);
+        for (let a = 0; a < A.ids.length; a++) {
+          let sx = 0, sy = 0, sz = 0, sw = 0;
+          for (let q = A.ptr[a]; q < A.ptr[a + 1]; q++) { const j = A.nb[q], w = A.nw[q]; sx += D[j * 3] * w; sy += D[j * 3 + 1] * w; sz += D[j * 3 + 2] * w; sw += w; }
+          tmp[a * 3] = sx / sw; tmp[a * 3 + 1] = sy / sw; tmp[a * 3 + 2] = sz / sw;
+        }
+        for (let a = 0; a < A.ids.length; a++) {
+          const i = A.ids[a], b = k * A.w[a];
+          // sideways (x) stays: blending it would pull the sides of the apron in toward the midline
+          D[i * 3 + 1] += (tmp[a * 3 + 1] - D[i * 3 + 1]) * b; D[i * 3 + 2] += (tmp[a * 3 + 2] - D[i * 3 + 2]) * b;
         }
       }
       for (let i = 0; i < nv * 3; i++) out[i] += D[i];
