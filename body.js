@@ -286,6 +286,22 @@ export class BodyEngine {
       }
       this.neckFillW = nf; this.neckFillIdx = Uint32Array.from(idx);
     }
+    // landmarks: nipples (most forward breast vertex per side) and navel (deepest point of the front midline)
+    this.nipIdx = [1, -1].map(sd => { let z = -1e9, id = -1; for (let i = 0; i < nv; i++) if (this.isBody[i] && F.breast[i] > 0.3 && base[i * 3] * sd > 0 && base[i * 3 + 2] > z) { z = base[i * 3 + 2]; id = i; } return id; });
+    {
+      let z = 1e9, id = -1;
+      for (let i = 0; i < nv; i++) { const y = base[i * 3 + 1]; if (this.isBody[i] && Math.abs(base[i * 3]) < 0.03 && base[i * 3 + 2] > 0.3 && y > 1.5 && y < 2.1 && base[i * 3 + 2] < z) { z = base[i * 3 + 2]; id = i; } }
+      this.navIdx = id;
+      const c = [base[id * 3], base[id * 3 + 1], base[id * 3 + 2]], idx = [];
+      this.navDome = new Float32Array(nv); this.navCore = new Float32Array(nv);
+      for (let i = 0; i < nv; i++) {
+        if (!this.isBody[i] || rn[i * 3 + 2] < 0.2) continue;
+        const d = Math.hypot(base[i * 3] - c[0], base[i * 3 + 1] - c[1], base[i * 3 + 2] - c[2]);
+        if (d > 0.45) continue;
+        this.navDome[i] = Math.exp(-((d / 0.15) ** 2)); this.navCore[i] = Math.exp(-((d / 0.06) ** 2)); idx.push(i);
+      }
+      this.navIds = Uint32Array.from(idx);
+    }
     // rest area per vertex (stretch marks)
     this.restArea = new Float32Array(nv); this.vertexArea(base, this.restArea);
     // measuring rings (tape measure) — waist and hip (largest gluteal projection)
@@ -775,6 +791,13 @@ export class BodyEngine {
         }
         this.smoothDisp(R, 2 + Math.round(4 * smooth(1.5, 4.6, T)));   // thick fat makes broad, rounded rolls, not sharp ledges
         for (let i = 0; i < nv * 3; i++) D[i] += R[i];
+        // navel: the fat round it grows while its scar stays tethered to the fascia, so it becomes a deep funnel;
+        // in super obesity the stretched umbilical ring often gives way (umbilical hernia) and the navel bulges out
+        const deep = 0.3 * sz * smooth(0.1, 1.4, T) * (1 - 0.75 * smooth(2.0, 3.4, T)), bulge = 0.34 * sz * smooth(2.0, 3.4, T);
+        for (const i of this.navIds) {
+          const a = bulge * this.navDome[i] - deep * this.navCore[i];
+          D[i * 3] += n[i * 3] * a; D[i * 3 + 1] += n[i * 3 + 1] * a; D[i * 3 + 2] += n[i * 3 + 2] * a;
+        }
       }
       for (let i = 0; i < nv * 3; i++) out[i] += D[i];
       // the walls of the natal cleft grow toward each other: they meet at the midline instead of passing through
@@ -794,7 +817,7 @@ export class BodyEngine {
     if (s.pose) { clear = s.pose; if (T > 0.2) this.contactArms(out); }
     else if (!s.noCollide) clear = this.clearArms(out, Math.max(0, 1.15 - Math.max(0, arm)), smooth(0.2, 2.0, T), (s.flex ?? 1.0) * smooth(2.6, 4.4, T));
     if (X > 0) this.inflate(out, 1 + 0.085 * X + 0.004 * X * X);
-    return { T, X, arm, leg, e, clear, sz, pubicT, grown, valg };
+    return { T, X, arm, leg, e, clear, sz, pubicT, grown, valg, navOut: smooth(2.0, 3.4, T), navDeep: smooth(0.1, 1.4, T) };
   }
 
   // The fat of the neck grows sideways and that of the chest, shoulders and upper back upward: offset along their

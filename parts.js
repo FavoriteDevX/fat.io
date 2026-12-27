@@ -20,6 +20,7 @@ export function classifyPart(E, i, restN, { covered, adult, sex, kneeY }) {
   else if (F.neck[i] > 0.3 && F.neck[i] >= 0.6 * F.chest[i] && y > 5.7) key = 'neck';
   else if (F.shin[i] > 0.5) key = y > kneeY - 0.55 ? 'knee' : 'lowerLeg';
   else if (F.thigh[i] > 0.5) key = y < kneeY + 0.55 ? 'knee' : nx * Math.sign(x || 1) < -0.35 ? 'innerThigh' : back ? 'backThigh' : 'thigh';
+  else if (E.navIdx >= 0 && !back && Math.hypot(x - b[E.navIdx * 3], y - b[E.navIdx * 3 + 1], b[i * 3 + 2] - b[E.navIdx * 3 + 2]) < 0.28) key = 'navel';
   else {
     const c = F.chest[i] + F.breast[i], a = F.abdomen[i], p = F.pelvis[i];
     if (F.breast[i] > 0.4 && !back) key = sex === 0 && adult ? 'breast' : 'chest';
@@ -74,6 +75,19 @@ export const PARTS = {
       'The pannus can reach the knees and weigh tens of kilos. It is often removed surgically (panniculectomy) once weight comes down.',
     ],
     facts: (c) => [fat(c), L('Waist on the model', `${fmt(c.waist)} cm`), L('Waist ÷ height', fmt(c.waist / c.cm, 2))] },
+  navel: { name: 'Navel',
+    base: (c) => 'The navel (umbilicus) is the scar left by the umbilical cord. Behind it the abdominal wall has a small weak spot, the umbilical ring.'
+      + (c.age < 6 ? ' In small children a little umbilical hernia is common and usually closes by itself by age 4–5.' : ''),
+    lv: (c) => [
+      'The navel is a shallow dimple in a flat abdominal wall.',
+      `A small, shallow navel; about ${cm1(c.fatCm)} of fat lies under the skin around it.`,
+      'Fat builds up round the navel, which sinks into a deeper hollow.',
+      `The navel sits at the bottom of a funnel of fat (about ${cm1(c.fatCm)} deep here) and often turns into a vertical slit as the belly widens.`,
+      'A deep navel traps moisture and skin debris, so inflammation and fungal rashes there become more common. Stretch marks often radiate round it.',
+      'Pressure inside the abdomen stretches the umbilical ring. Umbilical hernias are common at this level and can push the navel outwards ("outie").',
+      'The navel is carried low on the hanging apron. A bulging navel may be a hernia holding fat or bowel; one that turns hard, painful or dark needs urgent care.',
+    ],
+    facts: (c) => [fat(c)] },
   flank: { name: 'Flank',
     base: () => 'The sides of the waist (love handles), part of the waist circumference the WHO uses to grade risk.',
     lv: (c) => [
