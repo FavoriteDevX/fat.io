@@ -25,7 +25,9 @@ export function classifyPart(E, i, restN, { covered, adult, sex, kneeY }) {
     const c = F.chest[i] + F.breast[i], a = F.abdomen[i], p = F.pelvis[i];
     if (F.breast[i] > 0.4 && !back) key = sex === 0 && adult ? 'breast' : 'chest';
     else if (c >= a && c >= p) key = back ? 'upperBack' : side ? 'flank' : 'chest';
-    else if (a >= p) key = back ? 'lowerBack' : side ? 'flank' : 'abdomen';
+    // the front of the abdomen: the belly itself, and below the navel the lower abdomen, the part that hangs as the
+    // pannus (apron) in severe obesity
+    else if (a >= p) key = back ? 'lowerBack' : side ? 'flank' : (E.navIdx >= 0 && y < b[E.navIdx * 3 + 1] - 0.3 ? 'lowerAbdomen' : 'belly');
     else if (back) key = 'buttocks';
     else if (side || ax > 0.95) key = 'hip';
     else if (y > 0.0) key = 'mons';
@@ -63,18 +65,30 @@ export const LEVEL_NAMES = ['thin', 'healthy weight', 'overweight', 'obesity', '
 // facts(c) = rows with live values. c: { sex, age, kid, kg, cm, bf, bmi, bmiEq, lvl, kgOver, fatCm, waist, hip, neck, healthyKg, penis }
 const fat = (c) => L('Fat under the skin here', `≈ ${cm1(c.fatCm)}`);
 export const PARTS = {
-  abdomen: { name: 'Abdomen',
+  belly: { name: 'Belly',
     base: (c) => c.kid ? 'Belly fat sits under the skin and, deeper, around the organs (visceral fat).' : 'Under the skin lies subcutaneous fat; deeper, around the organs, visceral fat, the kind most tied to type 2 diabetes and heart disease.',
     lv: (c) => [
       'There is little fat here: the abdominal muscles and ribs show through the skin.',
       'The fat layer here is thin and the waist is narrower than the chest.',
       `The belly starts to round out: the waist is ${fmt(c.waist)} cm${c.kid ? '' : `, ${c.sex ? 'men' : 'women'} are at increased risk above ${c.sex ? 94 : 80} cm`}.`,
       `The belly now projects past the chest. Waist-to-height is ${fmt(c.waist / c.cm, 2)}; above 0.5 means risk at any age.`,
-      'A fold forms above the pubis as the lower belly starts to hang (pannus). Visceral fat rises sharply at this level.',
-      'The pannus hangs over the pubis and can reach the thighs; the skin underneath gets irritated (intertrigo).',
-      'The pannus can reach the knees and weigh tens of kilos. It is often removed surgically (panniculectomy) once weight comes down.',
+      'Visceral fat rises sharply at this level and pushes the diaphragm up: breathing gets shorter, and reflux and fatty liver become common.',
+      'The belly is a large, tight dome that carries the body forward; the back arches to balance it and lying flat makes breathing hard.',
+      'The belly is wider than the hips and hangs in tiers. Its weight pulls on the lower back and limits how far the person can walk.',
     ],
     facts: (c) => [fat(c), L('Waist on the model', `${fmt(c.waist)} cm`), L('Waist ÷ height', fmt(c.waist / c.cm, 2))] },
+  lowerAbdomen: { name: 'Lower abdomen',
+    base: (c) => `The part of the abdomen between the navel and the ${c.kid ? 'pelvis' : 'pubis'}. In obesity its fat and skin are the first to sag, forming a hanging fold called the pannus (abdominal apron).`,
+    lv: (c) => { const pb = c.kid ? 'pelvis' : 'pubis'; return [
+      'The lower abdomen is flat; the hip bones may show at its sides.',
+      'A thin layer of fat; the lower abdomen is flat or gently rounded.',
+      'Fat gathers below the navel first, as a soft lower belly.',
+      `The lower belly rounds out and starts to rest on the ${pb}.`,
+      `The lower belly folds over the ${pb} (an early pannus): a deep crease forms underneath that stays warm and damp, where rashes (intertrigo) start.`,
+      `The pannus hangs over the ${pb} towards the thighs. It can chafe when walking, and the skin under it needs daily care.`,
+      'The pannus hangs down to the thighs or knees and can weigh tens of kilos. It is often removed surgically (panniculectomy) once weight comes down.',
+    ]; },
+    facts: (c) => [fat(c), L('Waist on the model', `${fmt(c.waist)} cm`)] },
   navel: { name: 'Navel',
     base: (c) => 'The navel (umbilicus) is the scar left by the umbilical cord. Behind it the abdominal wall has a small weak spot, the umbilical ring.'
       + (c.age < 6 ? ' In small children a little umbilical hernia is common and usually closes by itself by age 4–5.' : ''),

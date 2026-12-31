@@ -528,7 +528,8 @@ export class BodyEngine {
         const hitX = (a) => inside(rx(cf, a), ce, 0, mF) || inside(rx(ch, a), ce, 0, mH);
         // at most until the forearm is near horizontal (it already points forward-down in the rest pose); a forearm
         // the fat has pushed forward and up is lowered instead, until it lies on the belly
-        const a0 = Math.atan2(cf[2] - ce[2], ce[1] - cf[1]), fmax = clamp(1.3 - a0, 0, flex);
+        // (kept to about 40° from vertical: further, the forearms stuck out in front of the belly)
+        const a0 = Math.atan2(cf[2] - ce[2], ce[1] - cf[1]), fmax = clamp(0.7 - a0, 0, flex);
         if (!hitX(0)) {
           if (fmax > 0) { while (fl + 0.04 <= fmax && !hitX(fl + 0.04)) fl += 0.04; }
           else if (a0 > 1.25) { const lo = -flex * (a0 - 0.7); while (fl - 0.04 >= lo && !hitX(fl - 0.04)) fl -= 0.04; }
@@ -537,9 +538,12 @@ export class BodyEngine {
       }
       out[4 + side] = fl;
       const hit = (ang) => inside(cf, ce, ang, mF, 0) || inside(ch, ce, ang, mH, 0);
-      let ph = 0;
-      if (hit(0)) { while (ph < 0.9 && hit(sg * ph)) ph += 0.02; }
-      else { while (ph > -0.7 && !hit(sg * (ph - 0.02))) ph -= 0.02; }
+      // the forearm hangs plumb from the elbow (gravity), whatever angle the upper arm takes over the trunk's fat;
+      // only where the hip or belly is in the way does it lie against them, turned out just enough to clear.
+      // (Turning it in until it touched the hip gave a hands-on-hips stance with the elbows out.)
+      const out0 = Math.atan2(sg * (ch[0] - ce[0]), ce[1] - ch[1]);
+      let ph = clamp(-out0, -0.9, 0.9);
+      while (ph < 0.9 && hit(sg * ph)) ph += 0.02;
       if (ph) this.rotateZ(P, this.foreW[side], ce, sg * ph);
       out[side] = th; out[side + 2] = ph;
     }

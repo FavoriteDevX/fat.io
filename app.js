@@ -91,9 +91,21 @@ blob.rotation.x = -Math.PI / 2; blob.position.y = 0.002; scene.add(blob);
 const NOISE = `
 const mat3 ROT = mat3(0.00, 0.80, 0.60, -0.80, 0.36, -0.48, -0.60, -0.48, 0.64);   // breaks the noise lattice's alignment
 float h31(vec3 p){ p = fract(p*0.3183099+vec3(.1,.2,.3)); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
-float vn(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.0-2.0*f);
+// value noise with quintic blending: with a cubic one, the lattice planes show as ring-shaped lines where a curved
+// surface (a breast, a belly) cuts through them
+float vn(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*f*(f*(f*6.0-15.0)+10.0);
   return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),
              mix(mix(h31(i+vec3(0,0,1)),h31(i+vec3(1,0,1)),f.x),mix(h31(i+vec3(0,1,1)),h31(i+vec3(1,1,1)),f.x),f.y),f.z); }
+// distance to the nearest cell wall of a jittered 3D cell pattern (F2 - F1, in cell units): a branching network
+float cellEdge(vec3 p){
+  vec3 i = floor(p), f = fract(p); float d1 = 8.0, d2 = 8.0;
+  for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    vec3 g = vec3(float(x), float(y), float(z)), c = i + g;
+    vec3 r = g + vec3(h31(c), h31(c + 19.1), h31(c + 47.7)) - f; float d = dot(r, r);
+    if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
+  }
+  return sqrt(d2) - sqrt(d1);
+}
 vec3 bumpG(vec3 sp, vec3 n, vec2 dh, float fd){
   vec3 sx=dFdx(sp), sy=dFdy(sp); vec3 r1=cross(sy,n), r2=cross(n,sx);
   float det=dot(sx,r1)*fd;
@@ -107,6 +119,15 @@ const uNipL = { value: new THREE.Vector3() }, uNipR = { value: new THREE.Vector3
 const uLmUV = { value: new THREE.Vector4() }, uNavUV = { value: new THREE.Vector2() }, uKReal = { value: 1 };
 const uAre = { value: new THREE.Vector4(0.14, 0.035, 0.0025, 1) }, uAreC = { value: new THREE.Color(0.86, 0.66, 0.62) };
 const uNavP = { value: new THREE.Vector4() }, uXtr = { value: new THREE.Vector4() };
+// skin micro-relief (skin lines and pores of a 2 cm patch, tileable; see tools/skin_detail.py), flat until it loads
+const uDet = { value: (() => { const t = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1); t.needsUpdate = true; return t; })() };
+// moles and other spots of this person (rest position + real radius in dm; type, darkness, raised, seed)
+const MARKS = 64;
+const uMol = { value: Array.from({ length: MARKS }, () => new THREE.Vector4()) }, uMolT = { value: Array.from({ length: MARKS }, () => new THREE.Vector4()) };
+const uSpot = { value: new THREE.Vector4() };
+// nipple style: x = Montgomery tubercles and areolar wrinkles, y = nipple darker than the areola, z = soft areola edge,
+// w = shadow where the nipple meets the areola (adult women 1,1,0,1; men fewer tubercles; children soft and plain)
+const uNipK = { value: new THREE.Vector4(1, 1, 0, 1) };   // x = vein visibility, y = freckles, z = mole contrast (all by skin tone)
 // Nipple and areola in real size, shared by the vertex shader (the nipple really projects: it shows in profile) and
 // the fragment shader (shading, pigment, tubercles). uAre = (areola radius dm, nipple radius dm, nipple projection m,
 // areola mound m) for a body of base size; they grow far less than the skin round them as the breast fills.
@@ -136,17 +157,18 @@ float nipSlope(vec4 f){
 }`;
 function makeSkin() {
   const m = new THREE.MeshPhysicalMaterial({
-    vertexColors: true, roughness: 0.5, metalness: 0, specularIntensity: 0.62,
-    sheen: 0.3, sheenRoughness: 0.55, sheenColor: new THREE.Color(0.8, 0.45, 0.38),
+    vertexColors: true, roughness: 0.47, metalness: 0, specularIntensity: 0.75,
+    sheen: 0.08, sheenRoughness: 0.55, sheenColor: new THREE.Color(0.8, 0.45, 0.38),
     clearcoat: 0.06, clearcoatRoughness: 0.42,
   });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uCell = uCell; sh.uniforms.uDetail = uDetail; sh.uniforms.uUnder = uUnder; sh.uniforms.uClothC = uClothC; sh.uniforms.uVulva = uVulva;
     sh.uniforms.uHairC = uHairC; sh.uniforms.uOil = uOil; sh.uniforms.uFresh = uFresh; sh.uniforms.uKneeBlur = uKneeBlur;
+    Object.assign(sh.uniforms, { uDet, uMol, uMolT, uSpot, uNipK });
     Object.assign(sh.uniforms, { uNipL, uNipR, uNav, uLmUV, uNavUV, uKReal, uAre, uAreC, uNavP, uXtr });
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec3 rest; attribute float cell; attribute float clothD; attribute vec4 fx; attribute float ani; varying vec3 vRest; varying float vCell; varying float vCloth; varying vec4 vFx; varying float vAni; uniform float uUnder;' + NIPG)
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRest = rest; vCell = cell; vCloth = clothD; vFx = fx; vAni = ani;\n' +
+      .replace('#include <common>', '#include <common>\nattribute vec3 rest; attribute float cell; attribute float clothD; attribute vec4 fx; attribute float ani; attribute vec3 rnor; attribute vec2 skx; varying vec3 vRest; varying float vCell; varying float vCloth; varying vec4 vFx; varying float vAni; varying vec3 vRN; varying vec2 vSkx; uniform float uUnder;' + NIPG)
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRest = rest; vCell = cell; vCloth = clothD; vFx = fx; vAni = ani; vRN = rnor; vSkx = skx;\n' +
         // (not under a top: the garment holds the nipple flat)
         'transformed += normalize(objectNormal) * nipHeight(nipFrame(rest, fx.z)) * (1.0 - uUnder * smoothstep(-0.008, 0.008, clothD));');
     // subsurface scattering (approximation): light wraps past the terminator, red travelling furthest in skin
@@ -159,14 +181,16 @@ function makeSkin() {
            reflectedLight.directDiffuse += wrapped * directLight.color * BRDF_Lambert( material.diffuseColor ); }`));
     }
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vRest; varying float vCell; varying float vCloth; varying vec4 vFx; varying float vAni; uniform float uCell; uniform float uDetail; uniform float uUnder; uniform vec3 uClothC; uniform float uVulva; uniform vec3 uHairC; uniform float uOil; uniform float uFresh; uniform float uKneeBlur;\n' +
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRest; varying float vCell; varying float vCloth; varying vec4 vFx; varying float vAni; varying vec3 vRN; varying vec2 vSkx;\n' +
+        `uniform vec4 uNipK; uniform sampler2D uDet; uniform vec4 uMol[${MARKS}]; uniform vec4 uMolT[${MARKS}]; uniform vec4 uSpot;\nvec3 gDetG; float gDetH; float gMolH; float gMolR;\n` +
+        'uniform float uCell; uniform float uDetail; uniform float uUnder; uniform vec3 uClothC; uniform float uVulva; uniform vec3 uHairC; uniform float uOil; uniform float uFresh; uniform float uKneeBlur;\n' +
         'uniform vec3 uNav; uniform vec4 uLmUV; uniform vec2 uNavUV;\n' +
         'uniform vec3 uAreC; uniform vec4 uNavP; uniform vec4 uXtr;' + NOISE + NIPG + `
 // nipple/areola masks: x = areola pigment (irregular, soft margin), y = nipple, z = r / areola radius, w = r / nipple radius
 vec4 areola(){
   vec4 f = nipFrame(vRest, vFx.z); vec2 dir = vec2(cos(f.y), sin(f.y));
   float edge = 1.0 + 0.18 * (vn(vec3(dir * 1.5, 3.0)) - 0.5) + 0.07 * (vn(vec3(dir * 5.0, 9.0)) - 0.5);
-  return vec4(1.0 - smoothstep(0.62, 1.04, f.x / (f.z * edge)), 1.0 - smoothstep(0.8, 1.15, f.x / f.w), f.x / f.z, f.x / f.w);
+  return vec4(1.0 - smoothstep(0.62 - 0.3 * uNipK.z, 1.04 + 0.12 * uNipK.z, f.x / (f.z * edge)), 1.0 - smoothstep(0.8, 1.15 + 0.4 * uNipK.z, f.x / f.w), f.x / f.z, f.x / f.w);
 }
 // Montgomery tubercles: a dozen small raised glands scattered over the outer areola (one per sector, some missing)
 float tubercles(vec4 f){
@@ -226,7 +250,28 @@ float striae(vec3 r, float k, float fw){
 }
 // fx.z = real size of a rest-space unit (skin grown with the fat, body height): detail stays at its true size in mm
 // instead of being magnified with the photo texture
-vec3 realP(){ return vRest * vFx.z; }
+// Real-size coordinates. Rest position × local skin scale (vFx.z) shears wherever that scale changes over the skin:
+// the absolute position multiplies the scale's gradient, and fine noise in such a domain is drawn into streaks like
+// wood grain. Instead take the rest position at the two powers of two either side of the local scale (each an exact
+// similarity, so features keep their shape) and blend them, keeping the contrast of the blend.
+float gRt, gRk; vec3 gRp0, gRp1, gRdx, gRdy;
+void realSetup(){ float L = log2(clamp(vFx.z, 0.05, 32.0)), k = floor(L); gRt = L - k; gRk = exp2(k); gRp0 = vRest * gRk; gRp1 = gRp0 * 2.0; gRdx = dFdx(vRest); gRdy = dFdy(vRest); }
+float rNorm(){ return inversesqrt((1.0 - gRt) * (1.0 - gRt) + gRt * gRt); }
+float rmix(float a, float b){ return (mix(a, b, gRt) - 0.5) * rNorm() + 0.5; }
+float vnR(float f, vec3 o){ return rmix(vn(gRp0 * f + o), vn(gRp1 * f + o)); }
+float vnRo(float f, vec3 o){ return rmix(vn(ROT * (gRp0 * f) + o), vn(ROT * (gRp1 * f) + o)); }
+// skin micro-relief tile (2 cm) at real-size coordinates p: height slope per pixel (xy) and height (z)
+// (slopes per pixel from the rest position's own derivatives: those of p jump where the scale crosses a power of two,
+// and came out as dotted lines along those contours)
+vec3 relief(vec3 p, float sc, vec3 tw){
+  vec3 tp = p * 5.0 + vec3(0.37, 0.11, 0.73), ex = gRdx * sc * 5.0, ey = gRdy * sc * 5.0;
+  vec4 sx = tw.x > 0.01 ? textureGrad(uDet, tp.zy, ex.zy, ey.zy) : vec4(0.5);
+  vec4 sy = tw.y > 0.01 ? textureGrad(uDet, tp.xz, ex.xz, ey.xz) : vec4(0.5);
+  vec4 sz = tw.z > 0.01 ? textureGrad(uDet, tp.xy, ex.xy, ey.xy) : vec4(0.5);
+  const float SL = 0.0148;   // slope encoding (m of height per tile)
+  vec3 G = (tw.x * vec3(0.0, sx.g - 0.5, sx.r - 0.5) + tw.y * vec3(sy.r - 0.5, 0.0, sy.g - 0.5) + tw.z * vec3(sz.r - 0.5, sz.g - 0.5, 0.0)) * SL;
+  return vec3(dot(G, ex), dot(G, ey), tw.x * sx.b + tw.y * sy.b + tw.z * sz.b - 0.5);
+}
 // oily T-zone (forehead, nose, chin) in rest coordinates
 float tZone(vec3 r){ return smoothstep(6.5, 6.75, r.y) * smoothstep(1.0, 1.35, r.z) * smoothstep(0.55, 0.22, abs(r.x)); }
 // adult female vulva in rest coordinates (dm): pudendal cleft between the labia majora, from the mons to the perineum
@@ -260,22 +305,72 @@ vec4 skinTex(vec2 uv){
       float fwc = length(fwidth(vRest));
       float gStr = 0.0, gTub = 0.0; vec4 gAr = areola(); vec3 gNv = navelP();
       {
+        // skin micro-relief: a 2 cm patch of real skin (furrows of the skin lines, pores) at its real size, projected
+        // along the three axes of the skin's rest frame. Mipmapped, so what a pixel cannot resolve averages out.
+        realSetup();
+        vec3 rn = normalize(vRN); vec3 tw = pow(abs(rn), vec3(6.0)); tw /= dot(tw, vec3(1.0));
+        vec3 r0 = relief(gRp0, gRk, tw), r1 = relief(gRp1, 2.0 * gRk, tw), rd = mix(r0, r1, gRt) * rNorm();
+        gDetG = rd.xyx; gDetH = rd.z;   // height change per pixel (x, y), height
+        // furrows and pores hold a little shadow
+        diffuseColor.rgb *= 1.0 + 0.32 * gDetH * uDetail * vec3(0.85, 1.0, 1.1);
+      }
+      gMolH = 0.0; gMolR = 0.0;
+      {
+        // moles (naevi), and with age cherry angiomas and seborrhoeic keratoses: placed per person, fixed in the
+        // skin, at their real size; one smaller than a pixel tints it by its share
+        float fr = fwc * vFx.z * 0.5;   // about one pixel, in dm of skin
+        for (int k = 0; k < ${MARKS}; k++) {
+          vec4 M = uMol[k]; if (M.w <= 0.0) break;
+          vec3 d3 = vRest - M.xyz; float d = length(d3) * vFx.z;
+          if (d > M.w * 1.25 + 2.0 * fr) continue;
+          vec4 T = uMolT[k];
+          float e = 1.0 + 0.14 * (vn(normalize(d3 + 1e-6) * 2.5 + T.w * 17.0) - 0.5);
+          float r = d / (M.w * e), cov = min(1.0, M.w * M.w / max(fr * fr, 1e-9));
+          float a = (1.0 - smoothstep(0.6, 1.08, r)) * cov;
+          vec3 c = T.x < 0.5 ? mix(vec3(1.0), vec3(0.52, 0.38, 0.31) * (0.9 + 0.2 * vn(vRest * 900.0 + T.w)), T.y)
+                 : T.x < 1.5 ? vec3(0.86, 0.36, 0.38) : mix(vec3(1.0), vec3(0.66, 0.53, 0.42) * (0.85 + 0.3 * vn(vRest * 600.0)), T.y);
+          diffuseColor.rgb *= mix(vec3(1.0), c, a * uSpot.z);
+          gMolH += T.z * max(0.0, 1.0 - r * r) * M.w * 0.04 * (T.x > 1.5 ? 1.0 + 0.4 * (vn(vRest * 700.0) - 0.5) : 1.0) * smoothstep(M.w * 0.5, M.w * 0.15, fr);
+          gMolR = max(gMolR, a * step(1.5, T.x));
+        }
+        // veins seen through thin skin (breasts, inner arms, backs of the hands, feet, legs), soft and bluish
+        float vw = vSkx.x * uSpot.x;
+        if (vw > 0.01) {
+          vec3 vp = vRest * uKReal * 1.25; vp += 0.4 * vec3(vn(vp * 1.7 + 1.0), vn(vp * 1.7 + 7.0), vn(vp * 1.7 + 13.0));
+          // (antialiasing from the pixel size, not fwidth: derivatives are undefined inside this branch)
+          // a sparse, broken network of soft lines a few millimetres wide (cell walls ~6 cm apart, then finer branches),
+          // blurred by the skin over them
+          float e1 = cellEdge(vp * 1.3), a1 = max(1.7 * fr, 0.01);
+          float l1 = (1.0 - smoothstep(0.0, 0.045 + a1, e1)) * min(1.0, 0.06 / a1) * smoothstep(0.42, 0.62, vn(vp * 0.9 + 9.0));
+          float e2 = cellEdge(vp * 3.4 + 11.0), a2 = max(4.4 * fr, 0.01);
+          float l2 = (1.0 - smoothstep(0.0, 0.06 + a2, e2)) * min(1.0, 0.07 / a2) * smoothstep(0.5, 0.7, vn(vp * 2.2 + 5.0)) * smoothstep(0.35, 0.6, vn(vp * 0.9 + 9.0));
+          diffuseColor.rgb *= mix(vec3(1.0), vec3(0.82, 0.89, 0.99), clamp(max(l1, 0.6 * l2) * vw, 0.0, 1.0));
+        }
+        // freckles on sun-exposed light skin
+        float fk = vSkx.y * uSpot.y; fr = fwc * vFx.z;
+        if (fk > 0.01) {
+          float spot = smoothstep(0.68, 0.8, vnRo(70.0, vec3(0.0))) * smoothstep(0.35, 0.75, vnRo(9.0, vec3(5.0)));
+          spot = mix(spot, 0.06, smoothstep(0.002, 0.006, fr));
+          diffuseColor.rgb *= 1.0 - spot * fk * 0.32 * vec3(0.55, 1.0, 1.4);
+        }
+      }
+      {
         // skin is not one flat colour: melanin blotches and capillary blush at several scales, sparse nevi
-        vec3 dq = realP(); float fr = fwc * vFx.z;
-        float mel = (vn(dq*2.6)-0.5)*0.07 + (vn(dq*9.0+5.0)-0.5)*0.06 + (vn(dq*31.0+9.0)-0.5)*0.05*smoothstep(0.03,0.01,fr);
+        float fr = fwc * vFx.z;
+        float mel = (vnR(2.6, vec3(0.0))-0.5)*0.08 + (vnR(9.0, vec3(5.0))-0.5)*0.07 + (vnR(31.0, vec3(9.0))-0.5)*0.05*smoothstep(0.03,0.01,fr);
         diffuseColor.rgb *= 1.0 - mel*vec3(0.75, 1.0, 1.3);
-        float hb = (vn(dq*5.0+21.0)-0.5)*0.09 + (vn(dq*17.0+2.0)-0.5)*0.04*smoothstep(0.03,0.01,fr);
+        float hb = (vnRo(5.0, vec3(21.0))-0.5)*0.12 + (vnRo(17.0, vec3(2.0))-0.5)*0.05*smoothstep(0.03,0.01,fr);
         diffuseColor.rgb *= 1.0 + hb*vec3(0.35, -0.55, -0.45);
         // very stretched, poorly drained skin is blotchy: patches of redness a hand-width across
-        float bx = (vn(dq*1.1+31.0)-0.5)*0.18 + (vn(dq*3.3+17.0)-0.5)*0.08;
+        float bx = (vnR(1.1, vec3(31.0))-0.5)*0.18 + (vnR(3.3, vec3(17.0))-0.5)*0.08;
         diffuseColor.rgb *= 1.0 + bx * uXtr.x * vec3(0.28, -0.62, -0.5);
         // the detail the blurred photo lost, at its real size: fine mottling and follicle specks
         float lost = smoothstep(1.2, 3.0, skinL());
         if (lost > 0.0) {
-          float mot = (vn(dq*13.0+40.0)-0.5)*0.06 + (vn(dq*29.0+8.0)-0.5)*0.035*smoothstep(0.02,0.008,fr);
+          float mot = (vnR(13.0, vec3(40.0))-0.5)*0.06 + (vnR(29.0, vec3(8.0))-0.5)*0.035*smoothstep(0.02,0.008,fr);
           diffuseColor.rgb *= 1.0 - lost * mot * vec3(0.8, 1.0, 1.2);
         }
-        float nev = smoothstep(0.9, 0.95, vn(dq*48.0+3.0)) * smoothstep(0.6, 0.75, vn(dq*4.0+13.0)) * smoothstep(0.012,0.004,fr);
+        float nev = smoothstep(0.9, 0.95, vnR(48.0, vec3(3.0))) * smoothstep(0.6, 0.75, vnR(4.0, vec3(13.0))) * smoothstep(0.012,0.004,fr);
         diffuseColor.rgb *= 1.0 - nev*0.22*vec3(0.75, 1.0, 1.15);
         // body hair: sub-pixel strands darken the skin on average from afar; close up they resolve into strands
         // (rest space: follicles do not multiply when the skin grows, so hair thins out on stretched skin)
@@ -302,17 +397,17 @@ vec4 skinTex(vec2 uv){
       }
       {
         // nipples and areolae: pigment deepest near the nipple, granular toward a soft, uneven margin; paler tubercles
-        float cm = 1.0 - clothM; vec3 dq2 = realP(); vec4 nf = nipFrame(vRest, vFx.z);
+        float cm = 1.0 - clothM; vec4 nf = nipFrame(vRest, vFx.z);
         float inner = 1.0 - smoothstep(0.05, 0.7, gAr.z), margin = smoothstep(0.5, 1.0, gAr.z);
-        float pig = gAr.x * (1.0 - margin * 0.5 * smoothstep(0.35, 0.7, vn(dq2 * 16.0 + 3.0)));
-        vec3 ac = uAreC * (1.0 - 0.1 * inner) * (0.95 + 0.1 * vn(dq2 * 7.0 + 1.0));
+        float pig = gAr.x * (1.0 - margin * 0.5 * smoothstep(0.35, 0.7, vnR(16.0, vec3(3.0))));
+        vec3 ac = uAreC * (1.0 - 0.1 * inner) * (0.95 + 0.1 * vnR(7.0, vec3(1.0)));
         diffuseColor.rgb *= mix(vec3(1.0), ac, pig * cm);
         float tipC = 1.0 - smoothstep(0.0, 0.65, gAr.w);
-        diffuseColor.rgb *= mix(vec3(1.0), mix(vec3(0.84, 0.81, 0.81), vec3(0.88, 0.8, 0.8), tipC), gAr.y * cm);
+        diffuseColor.rgb *= mix(vec3(1.0), mix(vec3(0.84, 0.81, 0.81), vec3(0.88, 0.8, 0.8), tipC), gAr.y * cm * uNipK.y);
         // occlusion in the angle where the nipple meets the areola
         float base = smoothstep(0.85, 1.05, gAr.w) * (1.0 - smoothstep(1.1, 1.6, gAr.w)) * step(0.0004, uAre.z);
-        diffuseColor.rgb *= 1.0 - 0.1 * base * cm;
-        gTub = tubercles(nf) * gAr.x;
+        diffuseColor.rgb *= 1.0 - 0.1 * base * cm * uNipK.w;
+        gTub = tubercles(nf) * gAr.x * uNipK.x;
         diffuseColor.rgb *= 1.0 + 0.05 * gTub * cm * vec3(1.0, 1.04, 1.04);
         // navel: a dark slit that narrows sideways as the belly grows; in super obesity a tight dome (hernia)
         // with a puckered scar in its middle and pinker, shiny stretched skin
@@ -332,41 +427,39 @@ vec4 skinTex(vec2 uv){
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
       {
         // pores and fine lines scatter light (rougher), the T-zone is oilier (glossier)
-        vec3 dq = realP();
-        roughnessFactor = clamp(roughnessFactor + (vn(dq*95.0)-0.5)*0.14 + (vn(dq*8.0+4.0)-0.5)*0.12 - 0.16*tZone(vRest)*uOil, 0.22, 1.0);
+        roughnessFactor = clamp(roughnessFactor + (vnR(95.0, vec3(0.0))-0.5)*0.14 + (vnR(8.0, vec3(4.0))-0.5)*0.12 - 0.16*tZone(vRest)*uOil, 0.22, 1.0);
         // stretch marks are smooth (no skin lines) and the stretched dome of an everted navel is taut and shiny
         roughnessFactor = max(0.22, roughnessFactor - 0.14 * gStr - 0.16 * uNavP.y * (1.0 - smoothstep(0.1, 0.3, gNv.x)));
         // tense, stretched skin over a large fat mass is smoother and glossier: broad highlights show its form
         roughnessFactor = max(0.26, roughnessFactor - 0.12 * smoothstep(1.4, 3.2, skinL()));
+        roughnessFactor = mix(roughnessFactor, 0.85, gMolR);
       }
       roughnessFactor = mix(roughnessFactor, 0.92, clothM);`)
       .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
       material.clearcoat *= (0.35 + 2.2 * tZone(vRest) * uOil) * (1.0 - clothM);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
       {
-        float fw = length(fwidth(vRest)), fr = fw * vFx.z; vec3 dq = realP();
+        float fw = length(fwidth(vRest)), fr = fw * vFx.z;
         // each relief is drawn only once its features span ~8 pixels: slopes are taken per 2x2 pixel block, and
         // features a few pixels across came out as blocky, pixelated grain
-        float pores = (vn(ROT*dq*95.0)-0.5) * smoothstep(0.0013,0.0007,fr);
-        float fine = (vn(ROT*dq*30.0)-0.5) * smoothstep(0.0042,0.0021,fr);
-        // crossing skin lines (glyphic pattern) seen in close-ups
-        float lines = (1.0 - smoothstep(0.0, 0.05, abs(vn(ROT*dq*vec3(60.0, 22.0, 60.0)+7.0)-0.5))) * smoothstep(0.001,0.0005,fr);
+        // (pores and the crossing skin lines come from the relief map, gDetG)
+        float fine = (vnRo(30.0, vec3(0.0))-0.5) * smoothstep(0.0042,0.0021,fr);
         float c = vCell*uCell; float cel = 0.0;
         // cellulite: shallow "orange-peel" dimples where fibrous septa tether the skin (subtle in real skin)
         // (real size, ~1–3 cm: the dimples are tethers between fat lobules and do not grow with the skin)
-        if (c > 0.001) { float a = vn(dq*4.5); float b = vn(dq*9.5+3.1); cel = -(smoothstep(0.5,0.85,a) + 0.35*smoothstep(0.55,0.9,b)) * c * smoothstep(0.05,0.02,fr); }
+        if (c > 0.001) { float a = vnR(4.5, vec3(0.0)); float b = vnR(9.5, vec3(3.1)); cel = -(smoothstep(0.5,0.85,a) + 0.35*smoothstep(0.55,0.9,b)) * c * smoothstep(0.05,0.02,fr); }
         // chronic lymphedema skin (legs, extreme grades): cobblestone relief
         float ly = vFx.y; float lym = 0.0;
         // zero-mean relief: a relief with an offset turns the edge of the affected area into a shaded ring
         // cobblestones about a centimetre across and the follicular pits of peau d'orange, at their real size
-        if (ly > 0.001) { lym = -(pow(abs(vn(dq*7.0)-0.5)*2.0, 0.6) - 0.45 + 0.4*(vn(dq*18.0) - 0.5) + 0.5*(smoothstep(0.62, 0.8, vn(dq*55.0)) - 0.12)*smoothstep(0.0023, 0.0011, fr)) * ly * smoothstep(0.05,0.02,fr); }
+        if (ly > 0.001) { lym = -(pow(abs(vnR(7.0, vec3(0.0))-0.5)*2.0, 0.6) - 0.45 + 0.4*(vnR(18.0, vec3(0.0)) - 0.5) + 0.5*(smoothstep(0.62, 0.8, vnR(55.0, vec3(0.0))) - 0.12)*smoothstep(0.0023, 0.0011, fr)) * ly * smoothstep(0.05,0.02,fr); }
         float vm = vulvaMask(vRest), ax = abs(vRest.x);
         float vul = vm * (-0.0045 * exp(-pow(ax / 0.022, 2.0)) + 0.0022 * exp(-pow((ax - 0.075) / 0.05, 2.0)));
         // striae are slightly depressed (atrophic); the dip is only resolved close up: from a screen-space slope of a
         // line a pixel or two wide it came out as a dotted, stitched double line
         float atro = gStr * smoothstep(0.016, 0.005, fr);
         vec2 gDhN = vec2(0.0);
-        float h = (pores*0.00032 + fine*0.00035 - lines*0.00006 - atro*0.0005 + cel*0.0008 + lym*0.0025) * uDetail * (1.0 - clothM) + vul * (1.0 - clothM);
+        float h = (fine*0.00022 - atro*0.0005 + cel*0.0008 + lym*0.0025 + gMolH) * uDetail * (1.0 - clothM) + vul * (1.0 - clothM);
         {
           // nipple (a few millimetres high), puffy areola with tubercles and fine wrinkles; navel pit or dome
           float cm = 1.0 - clothM;
@@ -374,8 +467,8 @@ vec4 skinTex(vec2 uv){
           // concentric wrinkles of the areola and creases on the nipple, resolved only close up
           vec4 nf = nipFrame(vRest, vFx.z); vec2 ndir = vec2(cos(nf.y), sin(nf.y));
           vec2 dhN = nipSlope(nf) * vec2(dFdx(nf.x), dFdy(nf.x));
-          float wr = (vn(vec3(nf.x / uKReal * 170.0, ndir * 3.0)) - 0.5) * 0.00012 * gAr.x * smoothstep(0.0008, 0.0004, fr);
-          float cr = (vn(ROT * dq * 200.0) - 0.5) * 0.0002 * gAr.y * smoothstep(0.0007, 0.00035, fr);
+          float wr = (vn(vec3(nf.x / uKReal * 170.0, ndir * 3.0)) - 0.5) * 0.00012 * gAr.x * smoothstep(0.0008, 0.0004, fr) * uNipK.x;
+          float cr = (vnRo(200.0, vec3(0.0)) - 0.5) * 0.0002 * gAr.y * smoothstep(0.0007, 0.00035, fr) * (0.3 + 0.7 * uNipK.x);
           float hp = 0.00012 * uKReal * gTub + wr + cr;
           float nIn = uNavP.x * (1.0 - uNavP.y), nOut = uNavP.y;
           float slit = length(vec2(gNv.y * (1.0 + 1.8 * uNavP.x), gNv.z));
@@ -384,10 +477,10 @@ vec4 skinTex(vec2 uv){
           float knotH = (-0.0025 * (1.0 - smoothstep(0.0, 0.05, gNv.x)) + 0.0005 * pucker) * nOut;
           h += (hp + pitH + knotH) * cm; gDhN = dhN * cm;
         }
-        normal = bumpG(-vViewPosition, normal, vec2(dFdx(h), dFdy(h)) + gDhN, faceDirection);
+        normal = bumpG(-vViewPosition, normal, vec2(dFdx(h), dFdy(h)) + gDhN + gDetG.xy * 0.8 * uDetail * (1.0 - clothM), faceDirection);
       }`);
   };
-  m.customProgramCacheKey = () => 'skin-v15';
+  m.customProgramCacheKey = () => 'skin-v17';
   return m;
 }
 const skin = makeSkin();
@@ -522,10 +615,47 @@ let colorF = null;
 // Per-vertex colour = modulation over the photographic texture: occlusion in folds, intertrigo, acanthosis, venous stasis;
 // fx = (stretch marks, lymphedema skin).
 const hash3 = (x, y, z) => { const h = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453; return h - Math.floor(h); };
+// Moles of this person (seeded by the face), and with age cherry angiomas and seborrhoeic keratoses: positions on the
+// rest skin (more on the trunk, back and arms; none on the scalp, palms, soles or genitals), real radius in dm.
+function placeMarks() {
+  const m = E.m, F = m.fields, b = m.base, nv = E.nv, age = state.age;
+  let sd = (state.face ^ 0x5bd1e995) >>> 0;
+  const rnd = () => { sd = (sd + 0x6D2B79F5) >>> 0; let t = sd; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const cum = new Float64Array(nv); let tot = 0;
+  for (let i = 0; i < nv; i++) {
+    let w = 0;
+    if (E.isBody[i]) {
+      const y = b[i * 3 + 1], x = b[i * 3];
+      w = (1.2 * clamp(1 - F.armL[i] - F.armR[i] - F.legL[i] - F.legR[i] - F.head[i], 0, 1) + (F.armL[i] + F.armR[i]) * (1 - 0.7 * F.hand[i])
+        + (F.legL[i] + F.legR[i]) * 0.8 * (1 - 0.8 * F.foot[i]) + F.head[i] * 0.6 * smooth(6.95, 6.6, y)) * E.restArea[i];
+      if (PubicHair.density(x, y, b[i * 3 + 2], state.sex) > 0.05) w = 0;
+    }
+    tot += Math.max(0, w); cum[i] = tot;
+  }
+  const pick = () => { const v = rnd() * tot; let lo = 0, hi = nv - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (cum[mid] < v) lo = mid + 1; else hi = mid; } return lo; };
+  const pv = 0.6 + 0.8 * rnd();   // some people have many moles, some few
+  const nNev = Math.round((age < 3 ? 2 : age < 20 ? 3 + (age - 3) * 1.4 : age < 50 ? 27 : Math.max(12, 27 - (age - 50) * 0.3)) * pv);
+  const nAng = Math.round(clamp((age - 30) * 0.5, 0, 22) * (0.5 + rnd()));
+  const nSeb = Math.round(clamp((age - 45) * 0.3, 0, 12) * (0.5 + rnd()));
+  const list = [];
+  for (let k = 0; k < nNev; k++) list.push([0, 0.009 + 0.02 * rnd() ** 2, 0.5 + 0.4 * rnd(), rnd() < 0.35 ? 1 : 0]);
+  for (let k = 0; k < nAng; k++) list.push([1, 0.004 + 0.009 * rnd(), 1, 0.6]);
+  for (let k = 0; k < nSeb; k++) list.push([2, 0.02 + 0.03 * rnd(), 0.5 + 0.4 * rnd(), 1]);
+  for (let k = 0; k < MARKS; k++) {
+    const M = uMol.value[k], T = uMolT.value[k];
+    if (k < list.length && tot > 0) {
+      const i = pick(), L = list[k];   // the fine mesh keeps the coarse vertices first, on the smoothed surface
+      M.set(fineRest[i * 3], fineRest[i * 3 + 1], fineRest[i * 3 + 2], L[1]); T.set(L[0], L[2], L[3], rnd());
+    } else M.set(0, 0, 0, 0);
+  }
+  uSpot.value.set([1, 0.7, 0.3, 0.12][state.tone], [0.7, 0.3, 0.05, 0][state.tone] * smooth(3, 10, age) * (0.4 + 0.8 * rnd()), [1, 0.85, 0.6, 0.45][state.tone], 0);
+}
 function buildColors(P = coarse, T = 0) {
   const m = E.m, b = m.base, F = m.fields, nv = E.nv;
   colorF = lastSolve ? lastSolve.f : null;
-  const out = new Float32Array(nv * 3), fxC = new Float32Array(nv * 3), hairD = new Float32Array(nv * 3);
+  const out = new Float32Array(nv * 3), fxC = new Float32Array(nv * 3), hairD = new Float32Array(nv * 3), skC = new Float32Array(nv * 3);
+  // a tan shows more on light skin; veins show through light, thin skin
+  const tanAmt = [0.15, 0.12, 0.07, 0.03][state.tone] * smooth(2, 14, state.age);
   const kReal = lastSolve ? lastSolve.k * 10 : 1;   // body height relative to the 1.73 m base mesh
   // body hair (terminal hair): limbs from puberty, chest and abdominal trail in adult men only
   const aL = smooth(13, 20, state.age), aT = smooth(17, 25, state.age);
@@ -592,6 +722,25 @@ function buildColors(P = coarse, T = 0) {
       const ears = F.head[i] * smooth(0.62, 0.72, Math.abs(x)) * smooth(6.2, 6.5, y) * smooth(7.1, 6.85, y);
       const red = clamp(knee * 0.8 + elbow * 0.6 + cheek * 0.9 + nose * 0.7 + ears * 0.6 + F.hand[i] * 0.45 + F.foot[i] * 0.5, 0, 1);
       r *= 1 + 0.03 * red; g *= 1 - 0.075 * red; bl *= 1 - 0.065 * red;
+      {
+        // sun-exposed skin (face, neck, V of the chest, shoulders, forearms, backs of the hands, lower legs) is a
+        // little darker and warmer than skin that is usually covered (trunk, buttocks, breasts)
+        const front = clamp(nzr, 0, 1), backS = clamp(-nzr, 0, 1);
+        const sun = clamp(F.head[i] * 0.9 + F.neck[i] * 0.85 + F.chest[i] * front * smooth(4.7, 5.4, y) * Math.exp(-((x / 0.8) ** 2)) * 0.6
+          + F.chest[i] * backS * smooth(4.9, 5.6, y) * 0.45 + F.forearm[i] * 0.9 + F.hand[i] * 0.85 + F.upperarm[i] * 0.4
+          + F.shin[i] * 0.55 + F.foot[i] * 0.45, 0, 1) * (1 - F.breast[i]);
+        const tn = sun * tanAmt;
+        r *= 1 - 0.3 * tn; g *= 1 - 0.62 * tn; bl *= 1 - 0.85 * tn;
+        skC[i * 3 + 1] = sun;
+        // superficial veins: where the skin is thin, and over a breast or belly stretched tight; the fat of the limbs hides them
+        const fem = !state.sex, older = smooth(35, 75, yrs);
+        let vein = F.breast[i] * (fem ? 1 : 0.25) * (0.6 + 0.4 * smooth(1.0, 2.5, ratio)) * smooth(11, 16, yrs)
+          + F.forearm[i] * 0.45 + F.hand[i] * (0.45 + 0.4 * older) + F.foot[i] * 0.5 + F.neck[i] * 0.12 + F.upperarm[i] * 0.18
+          + F.shin[i] * (fem ? 0.45 : 0.3) * (0.6 + 0.6 * older) + F.thigh[i] * clamp(0.2 - nzr, 0, 1) * (fem ? 0.35 : 0.12)
+          + F.abdomen[i] * smooth(2.0, 4.5, ratio) * 0.35;
+        vein *= 1 - 0.55 * smooth(0.4, 2.5, Tp) * clamp(1 - F.breast[i] - F.abdomen[i], 0, 1);
+        skC[i * 3] = clamp(vein, 0, 1) * (1 - F.head[i]);
+      }
       if (yrs >= 18) { const ph = PubicHair.density(x, y, z, state.sex) * 0.42; r *= 1 - ph; g *= 1 - ph * 1.12; bl *= 1 - ph * 1.2; }   // dense hair hides the skin
       void sc;
     }
@@ -600,6 +749,16 @@ function buildColors(P = coarse, T = 0) {
   const fc = new Float32Array(SD.n * 3), rc = new Float32Array(RD.n * 3);
   SD.apply(out, fc); SD.gather(fc, rc, 3);
   geo.setAttribute('color', new THREE.BufferAttribute(rc, 3));
+  {
+    // the skin scale per vertex comes from the area of its own faces and jumps between neighbours: smooth it
+    const A = new Float32Array(nv), B = new Float32Array(nv);
+    for (let i = 0; i < nv; i++) A[i] = fxC[i * 3 + 2];
+    for (let it = 0; it < 4; it++) {
+      for (let i = 0; i < nv; i++) { let sm = A[i], n = 1; for (let a = E.adjPtr[i]; a < E.adjPtr[i + 1]; a++) { sm += A[E.adj[a]]; n++; } B[i] = sm / n; }
+      A.set(B);
+    }
+    for (let i = 0; i < nv; i++) fxC[i * 3 + 2] = A[i];
+  }
   const ff = new Float32Array(SD.n * 3), rf = new Float32Array(RD.n * 3);
   SD.apply(fxC, ff); SD.gather(ff, rf, 3);
   const fh = new Float32Array(SD.n * 3), rh = new Float32Array(RD.n * 3);
@@ -628,6 +787,14 @@ function buildColors(P = coarse, T = 0) {
   SD.apply(aniC, fa); SD.gather(fa, ra2, 3);
   const aniR = new Float32Array(RD.n); for (let i = 0; i < RD.n; i++) aniR[i] = ra2[i * 3];
   geo.setAttribute('ani', new THREE.BufferAttribute(aniR, 1));
+  {
+    const fs = new Float32Array(SD.n * 3), rs = new Float32Array(RD.n * 3);
+    SD.apply(skC, fs); SD.gather(fs, rs, 3);
+    const a = geo.getAttribute('skx');
+    for (let i = 0; i < RD.n; i++) { a.array[i * 2] = rs[i * 3]; a.array[i * 2 + 1] = rs[i * 3 + 1]; }
+    a.needsUpdate = true;
+  }
+  placeMarks();
   const fx = new Float32Array(RD.n * 4);
   for (let i = 0; i < RD.n; i++) { fx[i * 4] = rf[i * 3]; fx[i * 4 + 1] = rf[i * 3 + 1]; fx[i * 4 + 2] = rf[i * 3 + 2]; fx[i * 4 + 3] = rh[i * 3]; }
   geo.setAttribute('fx', new THREE.BufferAttribute(fx, 4));
@@ -766,11 +933,13 @@ function setLandmarks(s) {
   // areola radius, nipple radius (dm); nipple projection and areolar mound (m). Men's nipples flatten as the chest
   // fills; children's are small and flat
   const flat = state.sex ? 1 - 0.45 * smooth(1.0, 3.5, s.T) : 1;
-  uAre.value.set(0.1 + 0.04 * adult + 0.05 * fem, 0.022 + 0.013 * adult + 0.02 * fem, (0.0006 + 0.0014 * adult + 0.0035 * fem) * flat, 0.0002 + 0.0003 * adult + 0.0009 * fem);
+  const kid = 1 - adult, puffy = kid * smooth(0.05, 0.8, s.T);   // obese children's chest fat widens and lifts the areola a little
+  uAre.value.set(0.11 + 0.03 * adult + 0.05 * fem + 0.04 * puffy, 0.02 + 0.015 * adult + 0.02 * fem, (0.0004 + 0.0016 * adult + 0.0035 * fem) * flat, 0.00015 + 0.00035 * adult + 0.0009 * fem + 0.0004 * puffy);
+  uNipK.value.set(adult * (state.sex ? 0.45 : 1), 0.45 + 0.55 * adult - 0.15 * adult * state.sex, kid, adult);
   const dark = state.tone / (TONES.length - 1);
   const c = new THREE.Color(0.84, 0.64, 0.6).lerp(new THREE.Color(0.58, 0.5, 0.5), dark);   // more melanin in the areola on darker skin
   c.lerp(new THREE.Color(0.78, 0.58, 0.55), 0.5 * fem * (1 - dark));
-  uAreC.value.copy(c.lerp(new THREE.Color(0.92, 0.8, 0.78), 1 - adult));   // children: paler, small
+  uAreC.value.copy(c.lerp(new THREE.Color(0.9, 0.76, 0.74).lerp(c, 0.6), 1 - adult));   // children: paler, small
   uNavP.value.set(s.navDeep ?? 0, s.navOut ?? 0, 0, 0);
   uXtr.value.set(smooth(1.2, 4.0, s.T), 0, 0, 0);
 }
@@ -1179,6 +1348,13 @@ loadModel('assets/model.json', (got, total) => {
   geo.setAttribute('rest', new THREE.BufferAttribute(rRest, 3));
   geo.setAttribute('cell', new THREE.BufferAttribute(cell, 1));
   geo.setAttribute('fx', new THREE.BufferAttribute(new Float32Array(RD.n * 4).map((v, i) => (i % 4 === 2 ? 1 : 0)), 4));
+  {
+    // rest-frame normals: the skin relief is projected along the axes of the rest body, so it stays in the skin
+    const fn = new Float32Array(SD.n * 3), rn = new Float32Array(RD.n * 3);
+    SD.apply(restN, fn); SD.gather(fn, rn, 3);
+    geo.setAttribute('rnor', new THREE.BufferAttribute(rn, 3));
+    geo.setAttribute('skx', new THREE.BufferAttribute(new Float32Array(RD.n * 2), 2));
+  }
   mesh = new THREE.Mesh(geo, skin);
   mesh.castShadow = true; mesh.receiveShadow = true; mesh.frustumCulled = false;
   // hair, eyebrows, eyelashes and eyes (MakeHuman CC0 proxies), refitted to the shape on every update
@@ -1199,6 +1375,9 @@ loadModel('assets/model.json', (got, total) => {
   scene.add(mesh, ghost);
   clothField(); rebuildIndex();
   apply(); buildColors(coarse, lastSolve.T); frame(true);
+  loadTex('assets/textures/skin-detail.webp', false).then((t) => {
+    t.flipY = false; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.needsUpdate = true; uDet.value = t;
+  }).catch(() => {});
   fetch('assets/textures/textures.json').then(r => r.json()).then((j) => {
     manifest = j; refreshSkinTexture(); applyHairColors();
     loadTex(j.hair.short02.file).then(t => { hairMats.short02.map = t; hairMats.short02.visible = true; hairMats.short02.needsUpdate = true; });
