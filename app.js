@@ -12,7 +12,7 @@ const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
 // ---------------- references ----------------
-const TONES = [['Light', '#e8c6af'], ['Medium', '#cfa085'], ['Tan', '#a06e52'], ['Dark', '#634032']];
+const TONES = [['Light', '#e8c6af'], ['Medium', '#cfa085'], ['Tan', '#9c7058'], ['Dark', '#634032']];
 const CLASSES = [ // adult BMI (WHO)
   { max: 16, name: 'Severe thinness', c: '#2f6fae' },
   { max: 18.5, name: 'Underweight', c: '#3b8fd0' },
@@ -125,6 +125,9 @@ const uDet = { value: (() => { const t = new THREE.DataTexture(new Uint8Array([1
 const MARKS = 64;
 const uMol = { value: Array.from({ length: MARKS }, () => new THREE.Vector4()) }, uMolT = { value: Array.from({ length: MARKS }, () => new THREE.Vector4()) };
 const uSpot = { value: new THREE.Vector4() };
+// strength of the light that scatters under the skin and back out past the shadow line: melanin in darker skin
+// absorbs much of it (with the full amount, brown skin came out orange)
+const uSss = { value: 1 };
 // nipple style: x = Montgomery tubercles and areolar wrinkles, y = nipple darker than the areola, z = soft areola edge,
 // w = shadow where the nipple meets the areola (adult women 1,1,0,1; men fewer tubercles; children soft and plain)
 const uNipK = { value: new THREE.Vector4(1, 1, 0, 1) };   // x = vein visibility, y = freckles, z = mole contrast (all by skin tone)
@@ -164,7 +167,7 @@ function makeSkin() {
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uCell = uCell; sh.uniforms.uDetail = uDetail; sh.uniforms.uUnder = uUnder; sh.uniforms.uClothC = uClothC; sh.uniforms.uVulva = uVulva;
     sh.uniforms.uHairC = uHairC; sh.uniforms.uOil = uOil; sh.uniforms.uFresh = uFresh; sh.uniforms.uKneeBlur = uKneeBlur;
-    Object.assign(sh.uniforms, { uDet, uMol, uMolT, uSpot, uNipK });
+    Object.assign(sh.uniforms, { uDet, uMol, uMolT, uSpot, uNipK, uSss });
     Object.assign(sh.uniforms, { uNipL, uNipR, uNav, uLmUV, uNavUV, uKReal, uAre, uAreC, uNavP, uXtr });
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec3 rest; attribute float cell; attribute float clothD; attribute vec4 fx; attribute float ani; attribute vec3 rnor; attribute vec2 skx; varying vec3 vRest; varying float vCell; varying float vCloth; varying vec4 vFx; varying float vAni; varying vec3 vRN; varying vec2 vSkx; uniform float uUnder;' + NIPG)
@@ -175,8 +178,8 @@ function makeSkin() {
     const lp = THREE.ShaderChunk.lights_physical_pars_fragment;
     const lambert = 'reflectedLight.directDiffuse += irradiance * BRDF_Lambert( material.diffuseColor );';
     if (lp.includes(lambert)) {
-      sh.fragmentShader = sh.fragmentShader.replace('#include <lights_physical_pars_fragment>', lp.replace(lambert,
-        `{ float nl = dot( geometryNormal, directLight.direction ); vec3 w = vec3( 0.42, 0.17, 0.11 );
+      sh.fragmentShader = sh.fragmentShader.replace('#include <lights_physical_pars_fragment>', 'uniform float uSss;\n' + lp.replace(lambert,
+        `{ float nl = dot( geometryNormal, directLight.direction ); vec3 w = vec3( 0.42, 0.17, 0.11 ) * uSss;
            vec3 wrapped = clamp( ( vec3( nl ) + w ) / ( 1.0 + w ), 0.0, 1.0 ) * ( 1.0 + w * 0.35 );
            reflectedLight.directDiffuse += wrapped * directLight.color * BRDF_Lambert( material.diffuseColor ); }`));
     }
@@ -430,8 +433,9 @@ vec4 skinTex(vec2 uv){
         roughnessFactor = clamp(roughnessFactor + (vnR(95.0, vec3(0.0))-0.5)*0.14 + (vnR(8.0, vec3(4.0))-0.5)*0.12 - 0.16*tZone(vRest)*uOil, 0.22, 1.0);
         // stretch marks are smooth (no skin lines) and the stretched dome of an everted navel is taut and shiny
         roughnessFactor = max(0.22, roughnessFactor - 0.14 * gStr - 0.16 * uNavP.y * (1.0 - smoothstep(0.1, 0.3, gNv.x)));
-        // tense, stretched skin over a large fat mass is smoother and glossier: broad highlights show its form
-        roughnessFactor = max(0.26, roughnessFactor - 0.12 * smoothstep(1.4, 3.2, skinL()));
+        // tense, stretched skin over a large fat mass is a little smoother and glossier (kept slight: more made the
+        // belly shine like a balloon)
+        roughnessFactor = max(0.3, roughnessFactor - 0.04 * smoothstep(1.4, 3.2, skinL()));
         roughnessFactor = mix(roughnessFactor, 0.85, gMolR);
       }
       roughnessFactor = mix(roughnessFactor, 0.92, clothM);`)
@@ -480,17 +484,50 @@ vec4 skinTex(vec2 uv){
         normal = bumpG(-vViewPosition, normal, vec2(dFdx(h), dFdy(h)) + gDhN + gDetG.xy * 0.8 * uDetail * (1.0 - clothM), faceDirection);
       }`);
   };
-  m.customProgramCacheKey = () => 'skin-v17';
+  m.customProgramCacheKey = () => 'skin-v18';
   return m;
 }
 const skin = makeSkin();
 const genitals = new Genitals(scene, NOISE);   // adult male, shown only without underwear
 const pubic = new PubicHair(scene);            // adults only, shown only without underwear
 const eyeMat = new THREE.MeshPhysicalMaterial({ roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.03, alphaTest: 0.5 });  // cornea: alpha 0 in the texture
+// The texture's iris is a saturated red-brown that no real eye has. Keep its fibres and limbal ring, recolour it to
+// the person's own iris colour (drawn per person from the frequencies for the skin tone), and take the red cast off
+// the sclera.
+const uIris = { value: new THREE.Color(0.1, 0.042, 0.016) };
+eyeMat.onBeforeCompile = (sh) => {
+  sh.uniforms.uIris = uIris;
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', '#include <common>\nuniform vec3 uIris;')
+    .replace('#include <map_fragment>', `#include <map_fragment>
+    #ifdef USE_MAP
+    {
+      // iris centres and radius in the texture (two eyes side by side)
+      vec2 uv = vMapUv; float r = min(distance(uv, vec2(0.703, 0.702)), distance(uv, vec2(0.290, 0.292)));
+      float iris = 1.0 - smoothstep(0.104, 0.118, r);
+      float l = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+      vec3 ic = uIris * clamp(l / 0.05, 0.0, 2.6);
+      // warmer collarette round the pupil, as in most real irises
+      ic *= mix(vec3(1.0), vec3(1.25, 1.05, 0.8), smoothstep(0.075, 0.045, r) * (1.0 - smoothstep(0.03, 0.04, r)));
+      vec3 sc = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.33))), 0.45) * vec3(1.02, 1.0, 0.98);
+      diffuseColor.rgb = mix(sc, ic, iris);
+    }
+    #endif`);
+};
+eyeMat.customProgramCacheKey = () => 'eye-v1';
+// iris colours (linear RGB) and their frequency by skin tone (light, medium, tan, dark)
+const IRIS = [[0.028, 0.012, 0.006], [0.085, 0.036, 0.014], [0.15, 0.095, 0.03], [0.1, 0.14, 0.06], [0.09, 0.17, 0.27], [0.19, 0.23, 0.27]];
+const IRIS_P = [[0.02, 0.3, 0.2, 0.12, 0.26, 0.1], [0.15, 0.45, 0.22, 0.08, 0.08, 0.02], [0.5, 0.4, 0.1, 0, 0, 0], [0.8, 0.2, 0, 0, 0, 0]];
+function setIris() {
+  let t = ((state.face ^ 0x2c1b3c6d) >>> 0) / 4294967296; t = (t * 9301 + 0.2127) % 1;
+  const P = IRIS_P[state.tone]; let k = 0, acc = P[0];
+  while (k < P.length - 1 && t > acc) acc += P[++k];
+  uIris.value.setRGB(...IRIS[k]);
+}
 function hairMaterial(extra = {}) {
   return new THREE.MeshStandardMaterial({ visible: false, alphaToCoverage: true, alphaTest: 0.04, side: THREE.DoubleSide, roughness: 0.62, metalness: 0, ...extra });
 }
-const hairMats = { short02: hairMaterial({ normalScale: new THREE.Vector2(0.6, 0.6) }), ponytail01: hairMaterial(), brows: hairMaterial({ roughness: 0.8 }), lashes: hairMaterial({ roughness: 0.7, opacity: 0.75 }) };
+const hairMats = { short02: hairMaterial({ normalScale: new THREE.Vector2(0.6, 0.6) }), ponytail01: hairMaterial(), brows: hairMaterial({ roughness: 0.8 }), lashes: hairMaterial({ roughness: 0.7, opacity: 0.6 }) };
 
 // ---------------- textures (MakeHuman CC0), loaded on demand ----------------
 const texLoader = new THREE.TextureLoader();
@@ -516,6 +553,7 @@ function skinKeyFor() {
 }
 function applySkinTint() {
   const tone = lin(TONES[state.tone][1]);
+  uSss.value = [1, 0.85, 0.6, 0.45][state.tone];
   if (skinAvg) skin.color.setRGB(tone.r / skinAvg[0], tone.g / skinAvg[1], tone.b / skinAvg[2]);
   else skin.color.copy(tone);
 }
@@ -545,7 +583,10 @@ function applyHairColors() {
   set(hairMats.short02, h, H.short02.mean); set(hairMats.ponytail01, h, H.ponytail01.mean);
   const b = h.clone().lerp(lin(state.tone >= 2 ? '#120c09' : '#2a1d14'), 0.45);
   set(hairMats.brows, b, H.brows.mean);
-  set(hairMats.lashes, lin('#0d0907'), H.lashes.mean);
+  set(hairMats.lashes, lin(state.tone >= 2 ? '#0d0907' : '#1c130d'), H.lashes.mean);
+  // the base lashes are thick, like mascara: thinner on men and children
+  hairMats.lashes.opacity = state.sex || state.age < 14 ? 0.45 : 0.62;
+  setIris();
 }
 const ghostMat = new THREE.ShaderMaterial({
   transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
@@ -650,6 +691,35 @@ function placeMarks() {
   }
   uSpot.value.set([1, 0.7, 0.3, 0.12][state.tone], [0.7, 0.3, 0.05, 0][state.tone] * smooth(3, 10, age) * (0.4 + 0.8 * rnd()), [1, 0.85, 0.6, 0.45][state.tone], 0);
 }
+// skin covered by each hair mesh, softened: the scalp under the hair takes the hair's colour, so the hair mesh's edge
+// is not a helmet sitting on bare skin. Covered = fitted to a hair vertex whose texture is opaque there (the mesh
+// itself reaches down to the eyebrows: its front rows are transparent strand tips)
+const scalpCov = {}, hairAlpha = {};
+function readAlpha(k, tex) {
+  const im = tex.image, S = 256, c = document.createElement('canvas'); c.width = c.height = S;
+  const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0, S, S);
+  hairAlpha[k] = { S, a: g.getImageData(0, 0, S, S).data };
+  delete scalpCov[k];
+  if (E && coarse && lastSolve) buildColors(coarse, lastSolve.T);
+}
+function scalpMask(k) {
+  if (scalpCov[k]) return scalpCov[k];
+  const p = E.m.proxies[k], ha = hairAlpha[k];
+  if (!p || !ha) return null;
+  const nv = E.nv, F = E.m.fields, A = new Float32Array(nv), B = new Float32Array(nv), op = new Uint8Array(p.n);
+  for (let r = 0; r < p.nr; r++) {
+    // (texture flipped on load: v up)
+    const x = Math.min(ha.S - 1, Math.max(0, Math.floor(p.uv[r * 2] * ha.S))), y = Math.min(ha.S - 1, Math.max(0, Math.floor((1 - p.uv[r * 2 + 1]) * ha.S)));
+    if (ha.a[(y * ha.S + x) * 4 + 3] > 200) op[p.map[r]] = 1;
+  }
+  for (let v = 0; v < p.n; v++) if (op[v]) for (let q = 0; q < 3; q++) { const i = p.refs[v * 3 + q]; if (F.head[i] > 0.5) A[i] = 1; }
+  for (let it = 0; it < 2; it++) {
+    for (let i = 0; i < nv; i++) { let sm = A[i], n = 1; for (let a = E.adjPtr[i]; a < E.adjPtr[i + 1]; a++) { sm += A[E.adj[a]]; n++; } B[i] = sm / n; }
+    A.set(B);
+  }
+  for (let i = 0; i < nv; i++) A[i] = smooth(0.3, 0.85, A[i]);
+  return (scalpCov[k] = A);
+}
 function buildColors(P = coarse, T = 0) {
   const m = E.m, b = m.base, F = m.fields, nv = E.nv;
   colorF = lastSolve ? lastSolve.f : null;
@@ -670,6 +740,8 @@ function buildColors(P = coarse, T = 0) {
   uFresh.value = smooth(55, 30, yrs);
   uKneeBlur.value = smooth(2.4, 4.4, Tp);
   const sc = lastSolve ? 1 / lastSolve.k : 10;  // model dm per metre
+  const scalp = state.age >= 2 ? scalpMask(state.sex ? 'hairM' : 'hairF') : null;
+  const hc = hairColor(), tc = lin(TONES[state.tone][1]);
   for (let i = 0; i < nv; i++) {
     let r = 1, g = 1, bl = 1;
     if (E.isBody[i] || E.isGen[i]) {
@@ -740,6 +812,12 @@ function buildColors(P = coarse, T = 0) {
           + F.abdomen[i] * smooth(2.0, 4.5, ratio) * 0.35;
         vein *= 1 - 0.55 * smooth(0.4, 2.5, Tp) * clamp(1 - F.breast[i] - F.abdomen[i], 0, 1);
         skC[i * 3] = clamp(vein, 0, 1) * (1 - F.head[i]);
+      }
+      if (scalp && scalp[i] > 0) {
+        // scalp under the hair: hair-coloured; along the hairline, fine short hairs (drawn like body hair)
+        const a = scalp[i];
+        r *= 1 + (hc.r / tc.r - 1) * 0.85 * a; g *= 1 + (hc.g / tc.g - 1) * 0.85 * a; bl *= 1 + (hc.b / tc.b - 1) * 0.85 * a;
+        hairD[i * 3] = Math.max(hairD[i * 3], 3.2 * a * (1 - a));
       }
       if (yrs >= 18) { const ph = PubicHair.density(x, y, z, state.sex) * 0.42; r *= 1 - ph; g *= 1 - ph * 1.12; bl *= 1 - ph * 1.2; }   // dense hair hides the skin
       void sc;
@@ -1380,9 +1458,9 @@ loadModel('assets/model.json', (got, total) => {
   }).catch(() => {});
   fetch('assets/textures/textures.json').then(r => r.json()).then((j) => {
     manifest = j; refreshSkinTexture(); applyHairColors();
-    loadTex(j.hair.short02.file).then(t => { hairMats.short02.map = t; hairMats.short02.visible = true; hairMats.short02.needsUpdate = true; });
+    loadTex(j.hair.short02.file).then(t => { readAlpha('hairM', t); hairMats.short02.map = t; hairMats.short02.visible = true; hairMats.short02.needsUpdate = true; });
     loadTex('assets/textures/hair-short-normal.webp', false).then(t => { hairMats.short02.normalMap = t; hairMats.short02.needsUpdate = true; });
-    loadTex(j.hair.ponytail01.file).then(t => { hairMats.ponytail01.map = t; hairMats.ponytail01.visible = true; hairMats.ponytail01.needsUpdate = true; });
+    loadTex(j.hair.ponytail01.file).then(t => { readAlpha('hairF', t); hairMats.ponytail01.map = t; hairMats.ponytail01.visible = true; hairMats.ponytail01.needsUpdate = true; });
     loadTex(j.hair.brows.file).then(t => { hairMats.brows.map = t; hairMats.brows.visible = true; hairMats.brows.needsUpdate = true; });
     loadTex(j.hair.lashes.file).then(t => { hairMats.lashes.map = t; hairMats.lashes.visible = true; hairMats.lashes.needsUpdate = true; });
     loadTex('assets/textures/eye.webp').then(t => { eyeMat.map = t; eyeMat.needsUpdate = true; });

@@ -422,12 +422,14 @@ export class BodyEngine {
       for (let it = 0; it < 12; it++) p = norm([dot(inv[0], p), dot(inv[1], p), dot(inv[2], p)]);
       const a = norm([Wr[0] - El[0], Wr[1] - El[1], Wr[2] - El[2]]), Lf = Math.hypot(Wr[0] - El[0], Wr[1] - El[1], Wr[2] - El[2]);
       let u = norm([Hc[0] - Wr[0], Hc[1] - Wr[1], Hc[2] - Wr[2]]);
-      // which side is the palm: the base mesh's fingertips lie slightly on the back side of the hand's mid-plane
+      // which side is the palm: the base mesh's fingers are slightly flexed, so the fingertips lie on the palm side of
+      // the hand's mid-plane. (This test had the sign the wrong way round: the forearm was turned so that the palms
+      // faced backward and out, and the finger curl bent the fingers back, splayed, instead of toward the palm.)
       let tip = H[0], td = -1e9; for (const i of H) { const d = (P[i * 3] - Wr[0]) * u[0] + (P[i * 3 + 1] - Wr[1]) * u[1] + (P[i * 3 + 2] - Wr[2]) * u[2]; if (d > td) { td = d; tip = i; } }
-      if ((P[tip * 3] - Hc[0]) * p[0] + (P[tip * 3 + 1] - Hc[1]) * p[1] + (P[tip * 3 + 2] - Hc[2]) * p[2] > 0) p = [-p[0], -p[1], -p[2]];
-      // target: toward the trunk's axis, a little backward (thumb forward), perpendicular to the forearm
+      if ((P[tip * 3] - Hc[0]) * p[0] + (P[tip * 3 + 1] - Hc[1]) * p[1] + (P[tip * 3 + 2] - Hc[2]) * p[2] < 0) p = [-p[0], -p[1], -p[2]];
+      // target: the palm faces the thigh, barely backward (thumb forward), perpendicular to the forearm
       const sx = side ? 1 : -1;
-      let t = [sx, 0, -0.35]; const ta = dot(t, a); t = norm([t[0] - ta * a[0], t[1] - ta * a[1], t[2] - ta * a[2]]);
+      let t = [sx, 0, -0.12]; const ta = dot(t, a); t = norm([t[0] - ta * a[0], t[1] - ta * a[1], t[2] - ta * a[2]]);
       const pa = dot(p, a); const pp = norm([p[0] - pa * a[0], p[1] - pa * a[1], p[2] - pa * a[2]]);
       let phi = Math.atan2(dot(cross(pp, t), a), dot(pp, t));
       phi = clamp(phi, -1.7, 1.7);
@@ -834,7 +836,7 @@ export class BodyEngine {
       this.rotateZ(out, this.foreW[0], this.jointCenter(out, 'l-elbow'), pl);
       this.rotateZ(out, this.foreW[1], this.jointCenter(out, 'r-elbow'), -pr);
     }
-    if (!s.noHands) this.poseHands(out, s.handCurl ?? 1.0);
+    if (!s.noHands) this.poseHands(out, s.handCurl ?? 0.8);
     if (leg) {
       this.rotateZ(out, 'legL', this.jointCenter(out, 'l-upper-leg'), leg);
       this.rotateZ(out, 'legR', this.jointCenter(out, 'r-upper-leg'), -leg);
